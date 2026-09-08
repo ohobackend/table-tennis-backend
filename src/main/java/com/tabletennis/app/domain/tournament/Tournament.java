@@ -11,6 +11,12 @@ import com.tabletennis.app.common.util.*;
 @Table(name = "\"tournament\"")
 @Getter @Setter
 public class Tournament {
+    private Integer capacity;
+    private LocalDate registrationStart;
+    private LocalDate registrationEnd;
+    @Column(columnDefinition="char(1)", nullable=false)
+    @org.hibernate.annotations.JdbcTypeCode(org.hibernate.type.SqlTypes.CHAR)
+    private String isClosed = "N";
     @EmbeddedId
     private TournamentId id;
     @Column(name = "tournament_name", length = 100, nullable = false)

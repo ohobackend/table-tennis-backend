@@ -21,6 +21,8 @@ public class TournamentService {
         return ApiResponse.page(p.map(mapper::response).getContent(),page,size,p.getTotalElements());
     }
     private void validate(TournamentRequest r) {
+        if(r.registrationStart()!=null && r.registrationEnd()!=null && r.registrationEnd().isBefore(r.registrationStart()))
+            throw new ApiException(ErrorCode.VALIDATION_ERROR,"접수 종료일은 접수 시작일 이후여야 합니다.");
         if(r.endDate().isBefore(r.startDate())) throw new ApiException(ErrorCode.VALIDATION_ERROR,"종료일은 시작일 이후여야 합니다.");
         if(r.organizerId()!=null) users.require(r.organizerId());
     }
@@ -31,7 +33,20 @@ public class TournamentService {
     }
     @Transactional public TournamentResponse update(int year,int id,TournamentRequest r) {
         if(r.tournamentYear()!=year) throw new ApiException(ErrorCode.VALIDATION_ERROR,"대회 연도는 변경할 수 없습니다.");
-        validate(r); Tournament t=require(year,id); mapper.update(r,t); return mapper.response(t);
+        validate(r); Tournament t=lock(year,id); mapper.update(r,t); return mapper.response(t);
     }
     @Transactional public void delete(int year,int id) { repository.delete(require(year,id)); }
+    public Tournament lock(int year,int id) {
+        Tournament t=em.find(Tournament.class,new TournamentId(year,id),jakarta.persistence.LockModeType.PESSIMISTIC_WRITE);
+        if(t==null) throw new ApiException(ErrorCode.NOT_FOUND);
+        return t;
+    }
+    public void validateRegistration(Tournament t,long count) {
+        var today=java.time.LocalDate.now(java.time.ZoneId.of("Asia/Seoul"));
+        if("Y".equals(t.getIsClosed()) || (t.getRegistrationStart()!=null && today.isBefore(t.getRegistrationStart()))
+            || (t.getRegistrationEnd()!=null && today.isAfter(t.getRegistrationEnd())))
+            throw new ApiException(ErrorCode.CONFLICT,"접수 기간이 아니거나 마감된 대회입니다.");
+        if(t.getCapacity()!=null && count>=t.getCapacity())
+            throw new ApiException(ErrorCode.CONFLICT,"대회 정원을 초과했습니다.");
+    }
 }

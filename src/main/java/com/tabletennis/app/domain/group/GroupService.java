@@ -14,6 +14,8 @@ import java.time.LocalDate;
 import java.util.*;
 @Service @RequiredArgsConstructor @Transactional(readOnly=true)
 public class GroupService {
+    private final com.tabletennis.app.domain.team.TeamRegistrationService teamRegistrations;
+    private final com.tabletennis.app.domain.tournament.TournamentService tournaments;
     private final GroupRepository repository; private final GroupParticipantRepository participants;
     private final CompetitionService competitions; private final ParticipantService registrations; private final UserService users;
     private final EntityManager em;
@@ -42,7 +44,12 @@ public class GroupService {
         // Serialize all assignments in one competition to enforce unique membership across groups.
         Competition c=em.find(Competition.class,g.getCompetitionId(),LockModeType.PESSIMISTIC_WRITE);
         users.require(r.userId());
-        if(!registrations.registered(c.getTournamentYear(),c.getTournamentId(),r.userId())) throw new ApiException(ErrorCode.CONFLICT,"대회 참가 등록이 필요합니다.");
+        boolean registered;
+        if(c.getMatchFormat()==com.tabletennis.app.common.util.MatchFormat.TEAM) {
+            tournaments.lock(c.getTournamentYear(),c.getTournamentId());
+            registered=teamRegistrations.approved(c.getTournamentYear(),c.getTournamentId(),r.userId());
+        } else registered=registrations.registered(c.getTournamentYear(),c.getTournamentId(),r.userId());
+        if(!registered) throw new ApiException(ErrorCode.CONFLICT,"대회 참가 등록이 필요합니다.");
         long already=((Number)em.createNativeQuery("""
             select count(*) from group_participant gp join "group" g on gp.group_id=g.group_id
             where g.competition_id=:cid and gp.user_id=:uid

@@ -33,7 +33,8 @@ public class ParticipantService {
         return ApiResponse.page(p.map(this::response).getContent(),page,size,p.getTotalElements());
     }
     @Transactional public ParticipantResponse create(int year,int id,ParticipantRequest r) {
-        tournaments.require(year,id); users.require(r.userId());
+        var tournament=tournaments.lock(year,id); users.require(r.userId());
+        tournaments.validateRegistration(tournament,repository.count(Queries.<TournamentParticipant>eq("tournamentYear",year).and(Queries.eq("tournamentId",id))));
         if(registered(year,id,r.userId())) throw new ApiException(ErrorCode.CONFLICT);
         TournamentParticipant p=new TournamentParticipant(); p.setTournamentYear(year); p.setTournamentId(id); p.setUserId(r.userId());
         p.setRegiDate(LocalDate.now(java.time.ZoneId.of("Asia/Seoul"))); p.setUpDate(LocalDate.now(java.time.ZoneId.of("Asia/Seoul"))); p.setFinalRank(r.finalRank()); p.setNotes(r.notes());

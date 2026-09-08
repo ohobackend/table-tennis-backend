@@ -18,6 +18,7 @@ import java.time.LocalDate;
 import java.util.*;
 @Service @RequiredArgsConstructor @Transactional(readOnly=true)
 public class MatchService {
+    private final com.tabletennis.app.domain.team.TeamRegistrationService teamRegistrations;
     private final MatchRepository repository; private final MatchParticipantRepository participants; private final SetScoreRepository sets;
     private final CompetitionService competitions; private final GroupRepository groups; private final GroupParticipantRepository memberships;
     private final ParticipantService registrations; private final UserService users; private final MatchMapper mapper; private final EntityManager em;
@@ -42,10 +43,11 @@ public class MatchService {
             if(!g.getCompetitionId().equals(c.getCompetitionId()) || !"Y".equals(c.getHasGroups())) throw new ApiException(ErrorCode.VALIDATION_ERROR,"다른 경기 단계의 조입니다.");
         } else if("Y".equals(c.getHasGroups())) throw new ApiException(ErrorCode.VALIDATION_ERROR,"조를 선택해야 합니다.");
         Set<Integer> ids=new HashSet<>(); Set<String> slots=new HashSet<>();
+        if(c.getMatchFormat()==MatchFormat.TEAM) teamRegistrations.validateMatch(c.getTournamentYear(),c.getTournamentId(),r);
         for(var p:r.participants()) {
             users.require(p.userId());
             if(!ids.add(p.userId()) || !slots.add(p.side()+":"+p.participantOrder())) throw new ApiException(ErrorCode.VALIDATION_ERROR,"중복 선수 또는 순서입니다.");
-            if(!registrations.registered(c.getTournamentYear(),c.getTournamentId(),p.userId())) throw new ApiException(ErrorCode.CONFLICT,"대회 미등록 선수입니다.");
+            if(c.getMatchFormat()!=MatchFormat.TEAM && !registrations.registered(c.getTournamentYear(),c.getTournamentId(),p.userId())) throw new ApiException(ErrorCode.CONFLICT,"대회 미등록 선수입니다.");
             if(r.groupId()!=null && !memberships.existsById(new GroupParticipantId(r.groupId(),p.userId()))) throw new ApiException(ErrorCode.CONFLICT,"조에 등록되지 않은 선수입니다.");
         }
         long a=r.participants().stream().filter(p->p.side()==Side.SIDE_A).count();
