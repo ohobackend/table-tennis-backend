@@ -29,6 +29,7 @@ public abstract class ApiIntegrationTest {
             r.add("spring.datasource.url",()->external); r.add("spring.datasource.username",()->System.getenv("TEST_DATABASE_USERNAME")); r.add("spring.datasource.password",()->System.getenv("TEST_DATABASE_PASSWORD"));
         }
         r.add("jwt.secret",()->"integration-test-only-secret-at-least-32-bytes");
+        r.add("season-stat.cron",()->"-");
     }
     @Autowired protected MockMvc mvc;
     @Autowired protected ObjectMapper json;

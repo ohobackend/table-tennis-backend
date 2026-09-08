@@ -19,6 +19,11 @@ public class GroupService {
     private final GroupRepository repository; private final GroupParticipantRepository participants;
     private final CompetitionService competitions; private final ParticipantService registrations; private final UserService users;
     private final EntityManager em;
+    private Competition lockCompetition(int id) {
+        Competition c=em.find(Competition.class,id,LockModeType.PESSIMISTIC_WRITE);
+        if(c==null) throw new ApiException(ErrorCode.NOT_FOUND);
+        return c;
+    }
     public Group require(int id) { return repository.findById(id).orElseThrow(()->new ApiException(ErrorCode.NOT_FOUND)); }
     public ApiResponse<?> list(int competitionId,int page,int size,String sort) {
         competitions.require(competitionId);
@@ -26,7 +31,7 @@ public class GroupService {
         return ApiResponse.page(p.getContent(),page,size,p.getTotalElements());
     }
     @Transactional public Group create(int competitionId,Create r) {
-        Competition c=competitions.require(competitionId);
+        Competition c=lockCompetition(competitionId);
         if(!"Y".equals(c.getHasGroups())) throw new ApiException(ErrorCode.CONFLICT,"조 편성을 사용하지 않는 경기 단계입니다.");
         Group g=new Group(); g.setCompetitionId(competitionId); g.setGroupName(r.groupName()); g.setCreatDate(LocalDate.now(java.time.ZoneId.of("Asia/Seoul"))); g.setUpDate(LocalDate.now(java.time.ZoneId.of("Asia/Seoul")));
         return repository.saveAndFlush(g);
@@ -43,10 +48,10 @@ public class GroupService {
         Group g=require(id);
         // Serialize all assignments in one competition to enforce unique membership across groups.
         Competition c=em.find(Competition.class,g.getCompetitionId(),LockModeType.PESSIMISTIC_WRITE);
+        tournaments.lock(c.getTournamentYear(),c.getTournamentId());
         users.require(r.userId());
         boolean registered;
         if(c.getMatchFormat()==com.tabletennis.app.common.util.MatchFormat.TEAM) {
-            tournaments.lock(c.getTournamentYear(),c.getTournamentId());
             registered=teamRegistrations.approved(c.getTournamentYear(),c.getTournamentId(),r.userId());
         } else registered=registrations.registered(c.getTournamentYear(),c.getTournamentId(),r.userId());
         if(!registered) throw new ApiException(ErrorCode.CONFLICT,"대회 참가 등록이 필요합니다.");
@@ -63,5 +68,12 @@ public class GroupService {
     @Transactional public GroupParticipant rank(int id,int userId,Rank r) {
         require(id); var p=participants.findById(new GroupParticipantId(id,userId)).orElseThrow(()->new ApiException(ErrorCode.NOT_FOUND));
         p.setGroupRank(r.groupRank()); p.setUpDate(LocalDate.now(java.time.ZoneId.of("Asia/Seoul"))); return p;
+    }
+    @Transactional public void delete(int id) {
+        Group g=require(id); lockCompetition(g.getCompetitionId());
+        long matches=((Number)em.createNativeQuery("select count(*) from \"match\" where group_id=:id")
+            .setParameter("id",id).getSingleResult()).longValue();
+        if(matches>0) throw new ApiException(ErrorCode.CONFLICT,"경기가 연결된 조는 삭제할 수 없습니다.");
+        repository.delete(g);
     }
 }

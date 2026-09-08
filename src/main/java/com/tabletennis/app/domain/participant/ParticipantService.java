@@ -52,6 +52,7 @@ public class ParticipantService {
         p.setFinalRank(r.finalRank()); p.setNotes(r.notes()); p.setUpDate(LocalDate.now(java.time.ZoneId.of("Asia/Seoul"))); return response(p);
     }
     @Transactional public void delete(int year,int id,int participantId) {
+        tournaments.lock(year,id);
         TournamentParticipant p=require(year,id,participantId);
         long assigned=((Number)em.createNativeQuery("""
             select (select count(*) from group_participant gp join "group" g on g.group_id=gp.group_id

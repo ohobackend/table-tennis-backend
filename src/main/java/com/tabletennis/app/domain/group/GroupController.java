@@ -8,6 +8,14 @@ import org.springframework.security.access.prepost.PreAuthorize;
 @RestController @RequestMapping("/api/v1") @RequiredArgsConstructor
 public class GroupController {
     private final GroupService service;
+    private final AutoAssignService autoAssign;
+    @PostMapping("/competitions/{competitionId}/groups/auto-assign") @PreAuthorize("hasRole('ADMIN')")
+    @ResponseStatus(org.springframework.http.HttpStatus.CREATED)
+    public ApiResponse<?> autoAssign(@PathVariable int competitionId,@Valid @RequestBody AutoAssign r) {
+        return ApiResponse.ok(autoAssign.assign(competitionId,r));
+    }
+    @DeleteMapping("/groups/{id}") @PreAuthorize("hasRole('ADMIN')")
+    public ApiResponse<?> delete(@PathVariable int id) { service.delete(id); return ApiResponse.ok(null); }
     @GetMapping("/competitions/{competitionId}/groups") public ApiResponse<?> list(@PathVariable int competitionId,@RequestParam(defaultValue="1") int page,
         @RequestParam(defaultValue="20") int size,@RequestParam(defaultValue="reg_date,desc") String sort) { return service.list(competitionId,page,size,sort); }
     @PostMapping("/competitions/{competitionId}/groups") @PreAuthorize("hasRole('ADMIN')") @ResponseStatus(org.springframework.http.HttpStatus.CREATED)
