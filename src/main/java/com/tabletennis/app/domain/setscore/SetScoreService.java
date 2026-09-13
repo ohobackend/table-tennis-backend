@@ -13,7 +13,7 @@ import java.time.*;
 import java.util.*;
 @Service @RequiredArgsConstructor @Transactional(readOnly=true)
 public class SetScoreService {
-    private final SetScoreRepository repository; private final MatchService matches;
+    private final MatchAdvancementService advancement; private final SetScoreRepository repository; private final MatchService matches;
     @Value("${match.sets-to-win}") private int setsToWin;
     @jakarta.annotation.PostConstruct void validateConfig() {
         if(setsToWin<2 || setsToWin>3) throw new IllegalArgumentException("match.sets-to-win must be 2 or 3");
@@ -25,7 +25,7 @@ public class SetScoreService {
         if(!((high==11 && low<=9) || (high>11 && high-low==2))) throw new ApiException(ErrorCode.VALIDATION_ERROR,"세트는 11점 이상, 2점 차로 종료되어야 합니다.");
     }
     private void editable(Match m) {
-        if(m.getStatus()==Status.CANCELLED) throw new ApiException(ErrorCode.CONFLICT,"취소된 경기입니다.");
+        if(m.getStatus()==Status.CANCELLED || m.getStatus()==Status.WALKOVER || "Y".equals(m.getIsBye())) throw new ApiException(ErrorCode.CONFLICT,"취소된 경기입니다.");
     }
     @Transactional public MatchResponse add(int matchId,Batch r) {
         Match m=matches.lock(matchId); editable(m);
@@ -53,6 +53,9 @@ public class SetScoreService {
     }
     private void copy(Score r,SetScore e) { e.setSetNumber(r.setNumber()); e.setSideAPoint(r.sideAPoint()); e.setSideBPoint(r.sideBPoint()); }
     private void recalculate(Match m) {
+        WinnerSide previous=m.getWinnerSide();
+        var lineup=advancement.lineup(m.getMatchId());
+        if(lineup.stream().map(MatchParticipant::getSide).distinct().count()!=2) throw new ApiException(ErrorCode.CONFLICT,"Both sides must be assigned before scoring.");
         int a=0,b=0,number=1;
         for(SetScore s:scores(m.getMatchId())) {
             if(s.getSetNumber()!=number++ || a==setsToWin || b==setsToWin) throw new ApiException(ErrorCode.VALIDATION_ERROR,"세트 순서가 누락되었거나 승부 종료 후 세트가 있습니다.");
@@ -66,5 +69,7 @@ public class SetScoreService {
         } else {
             m.setWinnerSide(null); m.setCompletedAt(null); m.setStatus(a+b==0?Status.SCHEDULED:Status.IN_PROGRESS);
         }
+        advancement.checkResultChange(m,previous);
+        if(advancement.finished(m)) advancement.advance(m);
     }
 }
