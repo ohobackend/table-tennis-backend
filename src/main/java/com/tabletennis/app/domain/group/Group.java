@@ -11,6 +11,9 @@ import com.tabletennis.app.common.util.*;
 @Table(name = "\"group\"")
 @Getter @Setter
 public class Group {
+    @Column(nullable=false,columnDefinition="char(1)") @org.hibernate.annotations.JdbcTypeCode(org.hibernate.type.SqlTypes.CHAR) private String isFinalized="N";
+    private OffsetDateTime finalizedAt;
+    @Column(length=500) private String tieBreakNote;
     @Id @GeneratedValue(strategy = GenerationType.IDENTITY)
     @Column(name = "group_id")
     private Integer groupId;

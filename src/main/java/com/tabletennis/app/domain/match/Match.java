@@ -11,6 +11,9 @@ import com.tabletennis.app.common.util.*;
 @Table(name = "\"match\"")
 @Getter @Setter
 public class Match {
+    @Enumerated(EnumType.STRING) @Column(length=10) private Side nextMatchSlot;
+    @Column(nullable=false,columnDefinition="char(1)") @org.hibernate.annotations.JdbcTypeCode(org.hibernate.type.SqlTypes.CHAR) private String isBye="N";
+    @Column(length=3) private String walkoverReason;
     @Id @GeneratedValue(strategy = GenerationType.IDENTITY)
     @Column(name = "match_id")
     private Integer matchId;

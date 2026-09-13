@@ -6,5 +6,5 @@ import java.time.OffsetDateTime;
 import java.util.List;
 public record MatchResponse(Integer matchId,Integer competitionId,Integer groupId,Integer matchRound,Integer matchNumber,
     Integer courtNumber,Status status,WinnerSide winnerSide,Integer sideASets,Integer sideBSets,Integer totalSets,
-    Integer nextMatchId,String notes,OffsetDateTime scheduledAt,String location,OffsetDateTime completedAt,Long version,
+    Integer nextMatchId,Side nextMatchSlot,String isBye,String walkoverReason,String notes,OffsetDateTime scheduledAt,String location,OffsetDateTime completedAt,Long version,
     List<MatchParticipant> participants,List<SetScore> sets) {}

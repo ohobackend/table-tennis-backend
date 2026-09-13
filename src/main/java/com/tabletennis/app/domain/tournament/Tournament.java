@@ -11,6 +11,8 @@ import com.tabletennis.app.common.util.*;
 @Table(name = "\"tournament\"")
 @Getter @Setter
 public class Tournament {
+    @Column(nullable=false,columnDefinition="char(1)") @org.hibernate.annotations.JdbcTypeCode(org.hibernate.type.SqlTypes.CHAR) private String isFinalized="N";
+    private OffsetDateTime finalizedAt;
     private Integer capacity;
     private LocalDate registrationStart;
     private LocalDate registrationEnd;
