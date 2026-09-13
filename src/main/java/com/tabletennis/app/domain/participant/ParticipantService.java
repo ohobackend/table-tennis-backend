@@ -47,6 +47,7 @@ public class ParticipantService {
         return p;
     }
     @Transactional public ParticipantResponse update(int year,int id,int participantId,ParticipantRequest r) {
+        tournaments.lock(year,id);
         TournamentParticipant p=require(year,id,participantId);
         if(!p.getUserId().equals(r.userId())) throw new ApiException(ErrorCode.VALIDATION_ERROR,"참가 선수는 변경할 수 없습니다.");
         p.setFinalRank(r.finalRank()); p.setNotes(r.notes()); p.setUpDate(LocalDate.now(java.time.ZoneId.of("Asia/Seoul"))); return response(p);

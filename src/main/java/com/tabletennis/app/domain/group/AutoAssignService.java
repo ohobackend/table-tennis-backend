@@ -15,7 +15,7 @@ import java.util.*;
 
 @Service @RequiredArgsConstructor
 public class AutoAssignService {
-    private final EntityManager em;
+    private final EntityManager em; private final com.tabletennis.app.domain.competition.CompetitionGuard guard;
     private final TournamentService tournaments;
     private final GroupRepository groups;
     private final GroupParticipantRepository participants;
@@ -27,7 +27,7 @@ public class AutoAssignService {
     public record AssignedGroup(Integer groupId,String groupName,List<Integer> userIds,List<Integer> teamIds) {}
 
     @Transactional public List<AssignedGroup> assign(int competitionId,com.tabletennis.app.domain.group.dto.GroupRequests.AutoAssign request) {
-        Competition c=em.find(Competition.class,competitionId,LockModeType.PESSIMISTIC_WRITE);
+        Competition c=guard.lock(competitionId);
         if(c==null) throw new ApiException(ErrorCode.NOT_FOUND);
         tournaments.lock(c.getTournamentYear(),c.getTournamentId());
         if(!"Y".equals(c.getHasGroups()) || c.getStatus()!=Status.SCHEDULED)

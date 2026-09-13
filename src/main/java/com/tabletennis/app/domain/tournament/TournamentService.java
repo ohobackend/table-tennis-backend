@@ -35,10 +35,12 @@ public class TournamentService {
         if(r.tournamentYear()!=year) throw new ApiException(ErrorCode.VALIDATION_ERROR,"대회 연도는 변경할 수 없습니다.");
         validate(r); Tournament t=lock(year,id); mapper.update(r,t); return mapper.response(t);
     }
-    @Transactional public void delete(int year,int id) { repository.delete(require(year,id)); }
+    @Transactional public void delete(int year,int id) { repository.delete(lock(year,id)); }
     public Tournament lock(int year,int id) {
-        Tournament t=em.find(Tournament.class,new TournamentId(year,id),jakarta.persistence.LockModeType.PESSIMISTIC_WRITE);
+        em.flush(); Tournament t=em.find(Tournament.class,new TournamentId(year,id),jakarta.persistence.LockModeType.PESSIMISTIC_WRITE);
         if(t==null) throw new ApiException(ErrorCode.NOT_FOUND);
+        em.refresh(t);
+        if("Y".equals(t.getIsFinalized())) throw new ApiException(ErrorCode.CONFLICT,"Tournament is finalized.");
         return t;
     }
     public void validateRegistration(Tournament t,long count) {
