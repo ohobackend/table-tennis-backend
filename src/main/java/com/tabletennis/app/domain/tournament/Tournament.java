@@ -39,6 +39,15 @@ public class Tournament {
     private String prizeInfo;
     @Column(name = "notes", length = 500)
     private String notes;
+    @Column(name = "court_count", nullable = false)
+    private Integer courtCount = 8;
+    @Column(name = "allow_public_results", nullable = false)
+    private Boolean allowPublicResults = true;
+    @Column(name = "default_competition_type", length = 50, nullable = false)
+    private String defaultCompetitionType = "GROUP_STAGE";
+    @Enumerated(EnumType.STRING)
+    @Column(name = "status", length = 20, nullable = false)
+    private Status status = Status.SCHEDULED;
     @com.fasterxml.jackson.annotation.JsonIgnore
     @ManyToOne(fetch=FetchType.LAZY)
     @JoinColumn(name="organizer_id", referencedColumnName="user_id", insertable=false, updatable=false)

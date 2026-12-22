@@ -1,12 +1,19 @@
 package com.tabletennis.app.domain.tournament.mapper;
-import org.mapstruct.*;
+
 import com.tabletennis.app.domain.tournament.*;
 import com.tabletennis.app.domain.tournament.dto.*;
-@Mapper(componentModel="spring",unmappedTargetPolicy=ReportingPolicy.IGNORE)
+import org.mapstruct.*;
+
+@Mapper(componentModel = "spring", unmappedTargetPolicy = ReportingPolicy.IGNORE)
 public interface TournamentMapper {
-    @Mapping(target="isClosed",defaultValue="N")
-    void update(TournamentRequest request,@MappingTarget Tournament entity);
-    @Mapping(target="tournamentYear",source="id.tournamentYear")
-    @Mapping(target="tournamentId",source="id.tournamentId")
-    TournamentResponse response(Tournament entity);
+    @Mapping(target = "isClosed", defaultValue = "N")
+    @Mapping(target = "courtCount", defaultValue = "8")
+    @Mapping(target = "allowPublicResults", defaultValue = "true")
+    @Mapping(target = "defaultCompetitionType", defaultValue = "GROUP_STAGE")
+    @Mapping(target = "status", ignore = true)
+    void update(TournamentRequest request, @MappingTarget Tournament entity);
+
+    @Mapping(target = "tournamentYear", source = "entity.id.tournamentYear")
+    @Mapping(target = "tournamentId", source = "entity.id.tournamentId")
+    TournamentResponse response(Tournament entity, Long currentParticipants, Long totalMatches, Long completedMatches);
 }
