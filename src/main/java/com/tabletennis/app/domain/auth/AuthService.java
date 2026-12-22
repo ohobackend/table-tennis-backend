@@ -22,11 +22,17 @@ public class AuthService {
     private final PasswordEncoder passwords; private final JwtEncoder encoder; private final UserMapper mapper;
     @Value("${jwt.access-seconds}") private long accessSeconds;
     @Value("${jwt.refresh-seconds}") private long refreshSeconds;
+    public record EmailAvailability(boolean available, String message) {}
+    public EmailAvailability checkEmail(String rawEmail) {
+        String email=rawEmail.trim().toLowerCase(Locale.ROOT);
+        boolean available=users.count(Queries.eq("email",email))==0;
+        return new EmailAvailability(available, available?"사용 가능한 이메일입니다.":"이미 사용 중인 이메일입니다.");
+    }
     @Transactional
     public UserProfile signup(Signup r) {
         if(r.password().getBytes(StandardCharsets.UTF_8).length>72) throw new ApiException(ErrorCode.VALIDATION_ERROR,"비밀번호는 UTF-8 72바이트 이하입니다.");
         String email=r.email().toLowerCase(Locale.ROOT);
-        if(users.count(Queries.eq("email",email))>0) throw new ApiException(ErrorCode.CONFLICT);
+        if(users.count(Queries.eq("email",email))>0) throw new ApiException(ErrorCode.CONFLICT,"이미 사용 중인 이메일입니다.");
         User u=new User(); u.setEmail(email); u.setPassword(passwords.encode(r.password()));
         u.setUserName(r.userName()); u.setRealName(r.realName()); u.setRole(Role.USER);
         return mapper.profile(users.saveAndFlush(u));
