@@ -20,7 +20,7 @@ class GroupRankingIntegrationTest extends ApiIntegrationTest {
             .andExpect(jsonPath("$.data[0].userId").value(a.getUserId())).andExpect(jsonPath("$.data[0].isTied").value(false));
         mvc.perform(post(gp+"/finalize").with(member(a.getUserId()))).andExpect(status().isForbidden());
         mvc.perform(post(gp+"/finalize").with(admin())).andExpect(status().isOk());
-        var score=Map.of("setNumber",1,"sideAPoint",11,"sideBPoint",7);
+        var score=Map.of("setNumber",1,"sideAPoint",11,"sideBPoint",7,"reason","Score correction");
         mvc.perform(body(put(mp+"/sets/"+set).with(admin()),score)).andExpect(status().isConflict());
         mvc.perform(delete(mp).with(admin())).andExpect(status().isConflict());
         mvc.perform(post(gp+"/ranking/recalculate").with(admin())).andExpect(status().isConflict());

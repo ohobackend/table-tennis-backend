@@ -28,7 +28,7 @@ class TournamentFinalizationIntegrationTest extends ApiIntegrationTest {
         mvc.perform(post(tp+"/finalize").with(admin())).andExpect(status().isOk()).andExpect(jsonPath("$.data.isFinalized").value("Y"));
         mvc.perform(get(tp+"/final-report")).andExpect(status().isOk()).andExpect(jsonPath("$.data.completedMatches").value(1))
             .andExpect(jsonPath("$.data.setCount").value(3)).andExpect(jsonPath("$.data.totalPoints").value(57));
-        var score=Map.of("setNumber",1,"sideAPoint",11,"sideBPoint",7);
+        var score=Map.of("setNumber",1,"sideAPoint",11,"sideBPoint",7,"reason","Score correction");
         mvc.perform(body(put(mp+"/sets/"+setId).with(admin()),score)).andExpect(status().isConflict());
         mvc.perform(body(post(mp+"/sets").with(admin()),winningSets())).andExpect(status().isConflict());
         mvc.perform(post(mp+"/finalize").with(admin())).andExpect(status().isConflict());

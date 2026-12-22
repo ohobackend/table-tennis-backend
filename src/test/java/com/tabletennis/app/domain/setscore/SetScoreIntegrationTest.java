@@ -16,7 +16,7 @@ class SetScoreIntegrationTest extends ApiIntegrationTest {
         assertThat(scored.get("totalSets").asInt()).isEqualTo(3);
         mvc.perform(post("/api/v1/matches/"+id+"/finalize").with(admin())).andExpect(status().isOk());
         int setId=scored.get("sets").get(2).get("setId").asInt();
-        mvc.perform(body(put("/api/v1/matches/"+id+"/sets/"+setId).with(admin()),Map.of("setNumber",3,"sideAPoint",8,"sideBPoint",11)))
+        mvc.perform(body(put("/api/v1/matches/"+id+"/sets/"+setId).with(admin()),Map.of("setNumber",3,"sideAPoint",8,"sideBPoint",11,"reason","Score correction")))
             .andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("IN_PROGRESS")).andExpect(jsonPath("$.data.winnerSide").doesNotExist())
             .andExpect(jsonPath("$.data.sideASets").value(2)).andExpect(jsonPath("$.data.sideBSets").value(1));
         mvc.perform(post("/api/v1/matches/"+id+"/finalize").with(admin())).andExpect(status().isConflict());
