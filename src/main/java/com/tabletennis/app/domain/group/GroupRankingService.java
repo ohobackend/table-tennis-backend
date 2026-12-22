@@ -23,6 +23,7 @@ public class GroupRankingService {
     private final SetScoreRepository scores;
     private final CompetitionGuard guard;
     private final EntityManager em;
+    private final com.tabletennis.app.domain.audit.AuditLogService auditLogs;
     public record Manual(@NotNull @Positive Integer userId,@NotNull @Positive Integer rank) {}
     public record Finalize(List<@NotNull @Valid Manual> manualOrder,@Size(max=500) String tieBreakNote) {}
     public record Reason(@NotBlank @Size(max=500) String reason) {}
@@ -130,12 +131,15 @@ public class GroupRankingService {
         }
         if(seen.size()!=tied.size() || new HashSet<>(ranks.values()).size()!=rows.size()) throw new ApiException(ErrorCode.VALIDATION_ERROR,"Provide every tied player once with unique ranks.");
         save(id,ranks); g.setIsFinalized("Y"); g.setFinalizedAt(OffsetDateTime.now()); g.setTieBreakNote(request.tieBreakNote());
+        var comp=em.find(com.tabletennis.app.domain.competition.Competition.class,g.getCompetitionId());
+        if(comp!=null) auditLogs.record(comp.getTournamentYear(),comp.getTournamentId(),"GROUP_FINALIZE","group:"+id,"isFinalized=N","isFinalized=Y",request.tieBreakNote());
         return ranking(id);
     }
     @Transactional public void unfinalize(int id,String reason,String actor) {
-        Group g=require(id); guard.lock(g.getCompetitionId()); em.refresh(g,jakarta.persistence.LockModeType.PESSIMISTIC_WRITE);
+        Group g=require(id); var comp=guard.lock(g.getCompetitionId()); em.refresh(g,jakarta.persistence.LockModeType.PESSIMISTIC_WRITE);
         if(!"Y".equals(g.getIsFinalized())) throw new ApiException(ErrorCode.CONFLICT,"Group is not finalized.");
         g.setIsFinalized("N"); g.setFinalizedAt(null); g.setTieBreakNote(null);
         org.slf4j.LoggerFactory.getLogger("ADMIN_AUDIT").info("actor={} groupId={} action=UNFINALIZE reason={}",actor,id,reason.replaceAll("[\\r\\n]"," "));
+        auditLogs.record(comp.getTournamentYear(),comp.getTournamentId(),"GROUP_UNFINALIZE","group:"+id,"isFinalized=Y","isFinalized=N",reason);
     }
 }
