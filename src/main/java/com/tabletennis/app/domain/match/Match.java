@@ -49,6 +49,16 @@ public class Match {
     private String location;
     @Column(name = "completed_at")
     private OffsetDateTime completedAt;
+    @Column(name = "match_order")
+    private Integer matchOrder;
+    @Column(name = "referee_name", length = 50)
+    private String refereeName;
+    @Column(name = "called_at")
+    private OffsetDateTime calledAt;
+    @Column(name = "started_at")
+    private OffsetDateTime startedAt;
+    @Column(name = "ended_at")
+    private OffsetDateTime endedAt;
     @Version
     private Long version;
     @com.fasterxml.jackson.annotation.JsonIgnore
