@@ -28,6 +28,14 @@ public class TournamentParticipant {
     private String notes;
     @Column(name = "up_date")
     private LocalDate upDate;
+    @Column(name = "division", length = 50)
+    private String division;
+    @Column(name = "is_seed", nullable = false)
+    private Boolean isSeed = false;
+    @Column(name = "seed_number")
+    private Integer seedNumber;
+    @Column(name = "status", length = 20, nullable = false)
+    private String status = "ACTIVE";
     @com.fasterxml.jackson.annotation.JsonIgnore
     @ManyToOne(fetch=FetchType.LAZY)
     @JoinColumn(name="user_id", referencedColumnName="user_id", insertable=false, updatable=false)
