@@ -10,6 +10,6 @@ public record CompetitionRequest(
     @Positive Integer competitionOrder,
     @Pattern(regexp="Y|N") String hasGroups,
     @Positive Integer playersPerGroup,
-    @Size(max=300) String description,
+    @Size(max=500) String description,
     Status status
 ) {}

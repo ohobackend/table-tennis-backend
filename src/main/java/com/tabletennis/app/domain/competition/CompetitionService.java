@@ -48,7 +48,11 @@ public class CompetitionService {
 
         MatchFormat matchFormat = r.matchFormat();
         if (matchFormat == null && criteria != null) {
-            matchFormat = "SINGLES".equals(criteria.getCategory()) ? MatchFormat.SINGLES : MatchFormat.DOUBLES;
+            matchFormat = switch (criteria.getCategory()) {
+                case "SINGLES" -> MatchFormat.SINGLES;
+                case "TEAM" -> MatchFormat.TEAM;
+                default -> MatchFormat.DOUBLES;
+            };
         }
         if (matchFormat == null && eventType != null) {
             matchFormat = "SINGLES".equals(eventType) ? MatchFormat.SINGLES

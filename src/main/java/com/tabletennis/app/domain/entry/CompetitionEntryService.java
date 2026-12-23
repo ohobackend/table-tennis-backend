@@ -200,11 +200,19 @@ public class CompetitionEntryService {
         String eventType = resolveEventType(c, criteria);
         String regionScope = resolveRegionScope(c, criteria);
 
-        int expectedSize = ("DOUBLES".equals(eventType) || "MIXED_DOUBLES".equals(eventType) || c.getMatchFormat() == MatchFormat.DOUBLES) ? 2 : 1;
+        boolean isTeam = "TEAM".equals(eventType) || c.getMatchFormat() == MatchFormat.TEAM;
+        boolean isDoubles = !isTeam && ("DOUBLES".equals(eventType) || "MIXED_DOUBLES".equals(eventType) || c.getMatchFormat() == MatchFormat.DOUBLES);
         List<Long> memberIds = request.memberIds();
-        if (memberIds.size() != expectedSize) {
-            throw new ApiException(ErrorCode.VALIDATION_ERROR,
-                expectedSize == 1 ? "단식 종목은 1명의 선수만 등록해야 합니다." : "복식/혼합복식 종목은 2명의 선수를 등록해야 합니다.");
+        if (isTeam) {
+            if (memberIds.size() < 2) {
+                throw new ApiException(ErrorCode.VALIDATION_ERROR, "단체전 종목은 최소 2명 이상의 선수를 등록해야 합니다.");
+            }
+        } else {
+            int expectedSize = isDoubles ? 2 : 1;
+            if (memberIds.size() != expectedSize) {
+                throw new ApiException(ErrorCode.VALIDATION_ERROR,
+                    expectedSize == 1 ? "단식 종목은 1명의 선수만 등록해야 합니다." : "복식/혼합복식 종목은 2명의 선수를 등록해야 합니다.");
+            }
         }
         if (new HashSet<>(memberIds).size() != memberIds.size()) {
             throw new ApiException(ErrorCode.VALIDATION_ERROR, "동일 선수를 중복 지정할 수 없습니다.");
@@ -395,7 +403,7 @@ public class CompetitionEntryService {
         }
 
         // 4. Division / division-sum check (using regionScope-based effective division)
-        if (criteria.getHandicapSumMin() != null && criteria.getHandicapSumMax() != null) {
+        if (criteria.getHandicapSumMin() != null || criteria.getHandicapSumMax() != null) {
             Integer allowedIndMin = individualMinForCriteria(criteria);
             Integer allowedIndMax = individualMaxForCriteria(criteria);
             List<Integer> nums = new ArrayList<>();
@@ -415,9 +423,12 @@ public class CompetitionEntryService {
             }
             if (!invalidDiv && nums.size() == members.size()) {
                 int sum = nums.stream().mapToInt(Integer::intValue).sum();
-                if (sum < criteria.getHandicapSumMin() || sum > criteria.getHandicapSumMax()) {
-                    warnings.add("부수합 기준 불일치(현재 합 " + sum + ", 기준 "
-                        + criteria.getHandicapSumMin() + "~" + criteria.getHandicapSumMax() + ")");
+                Integer min = criteria.getHandicapSumMin();
+                Integer max = criteria.getHandicapSumMax();
+                if ((min != null && sum < min) || (max != null && sum > max)) {
+                    String rangeLabel = (min != null && max != null) ? (min + "~" + max)
+                        : (min != null ? (min + " 이상") : (max + " 이하"));
+                    warnings.add("부수합 기준 불일치(현재 합 " + sum + ", 기준 " + rangeLabel + ")");
                 }
             }
         } else {

@@ -36,7 +36,7 @@ public class Competition {
     private String hasGroups;
     @Column(name = "players_per_group")
     private Integer playersPerGroup;
-    @Column(name = "description", length = 300)
+    @Column(name = "description", length = 500)
     private String description;
     @Enumerated(EnumType.STRING)
     @Column(name = "status", length = 20)
