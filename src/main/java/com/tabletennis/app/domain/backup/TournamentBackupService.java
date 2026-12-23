@@ -226,6 +226,7 @@ public class TournamentBackupService {
                 m.getName(),
                 m.getGender(),
                 m.getDivision(),
+                m.getOpenDivision(),
                 m.getClubName(),
                 m.getBirthYear(),
                 Boolean.TRUE.equals(m.getIsLocal()),
@@ -530,6 +531,8 @@ public class TournamentBackupService {
     }
 
     private Long resolveOrCreateMember(MemberSnapshot ms, boolean isOverwrite, OffsetDateTime now) {
+        String normalizedOpenDivision = (ms.openDivision() != null && !ms.openDivision().isBlank())
+            ? ms.openDivision().trim() : null;
         if (ms.memberId() != null) {
             Optional<Member> byId = memberRepository.findById(ms.memberId());
             if (byId.isPresent()
@@ -538,6 +541,7 @@ public class TournamentBackupService {
                 Member m = byId.get();
                 if (isOverwrite) {
                     m.setDivision(ms.division());
+                    m.setOpenDivision(normalizedOpenDivision);
                     m.setClubName(ms.clubName());
                     m.setBirthYear(ms.birthYear());
                     m.setIsLocal(ms.isLocal());
@@ -553,6 +557,7 @@ public class TournamentBackupService {
         created.setName(ms.name());
         created.setGender(ms.gender());
         created.setDivision(ms.division());
+        created.setOpenDivision(normalizedOpenDivision);
         created.setClubName(ms.clubName());
         created.setBirthYear(ms.birthYear());
         created.setIsLocal(ms.isLocal());

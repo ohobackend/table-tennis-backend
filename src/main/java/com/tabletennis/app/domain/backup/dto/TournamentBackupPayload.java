@@ -69,6 +69,7 @@ public record TournamentBackupPayload(
         String name,
         String gender,
         String division,
+        String openDivision,
         String clubName,
         Integer birthYear,
         boolean isLocal,
