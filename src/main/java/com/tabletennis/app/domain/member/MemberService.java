@@ -24,7 +24,7 @@ import java.util.Set;
 public class MemberService {
     private static final ZoneId SEOUL = ZoneId.of("Asia/Seoul");
     private static final Set<String> ALLOWED_SORTS = Set.of(
-        "memberId", "name", "gender", "division", "clubName", "birthYear", "isLocal", "isHopeEligible", "createdAt", "updatedAt"
+        "memberId", "name", "gender", "division", "openDivision", "clubName", "birthYear", "isLocal", "isHopeEligible", "createdAt", "updatedAt"
     );
 
     private final MemberRepository repository;
@@ -39,15 +39,19 @@ public class MemberService {
     public ApiResponse<List<MemberResponse>> list(
         String keyword,
         String division,
+        String openDivision,
         String gender,
         Boolean isLocal,
         int page,
         int size,
         String sort
     ) {
-        Specification<Member> spec = Queries.search(keyword, "name", "clubName", "division");
+        Specification<Member> spec = Queries.search(keyword, "name", "clubName", "division", "openDivision");
         if (division != null && !division.isBlank()) {
             spec = spec.and(Queries.eq("division", division.trim()));
+        }
+        if (openDivision != null && !openDivision.isBlank()) {
+            spec = spec.and(Queries.eq("openDivision", openDivision.trim()));
         }
         if (gender != null && !gender.isBlank()) {
             String g = gender.trim();
@@ -83,6 +87,7 @@ public class MemberService {
         m.setName(r.name().trim());
         m.setGender(r.gender());
         m.setDivision(r.division());
+        m.setOpenDivision(r.openDivision() != null && !r.openDivision().isBlank() ? r.openDivision().trim() : null);
         m.setClubName(r.clubName() != null && !r.clubName().isBlank() ? r.clubName().trim() : null);
         m.setBirthYear(r.birthYear());
         m.setIsLocal(Boolean.TRUE.equals(r.isLocal()));

@@ -24,13 +24,14 @@ public class MemberController {
     public ApiResponse<List<MemberResponse>> list(
         @RequestParam(required = false) String keyword,
         @RequestParam(required = false) String division,
+        @RequestParam(required = false) String openDivision,
         @RequestParam(required = false) String gender,
         @RequestParam(required = false) Boolean isLocal,
         @RequestParam(defaultValue = "0") int page,
         @RequestParam(defaultValue = "50") int size,
         @RequestParam(defaultValue = "name,asc") String sort
     ) {
-        return service.list(keyword, division, gender, isLocal, page, size, sort);
+        return service.list(keyword, division, openDivision, gender, isLocal, page, size, sort);
     }
 
     @Operation(summary = "회원 단건 조회")

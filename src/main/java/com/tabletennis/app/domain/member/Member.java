@@ -23,6 +23,9 @@ public class Member {
     @Column(name = "division", length = 20, nullable = false)
     private String division;
 
+    @Column(name = "open_division", length = 20)
+    private String openDivision;
+
     @Column(name = "club_name", length = 50)
     private String clubName;
 

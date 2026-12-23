@@ -11,9 +11,12 @@ public record MemberRequest(
     @Pattern(regexp = "M|F", message = "성별은 M 또는 F여야 합니다.")
     String gender,
 
-    @NotBlank(message = "부수는 필수입니다.")
-    @Pattern(regexp = "ACE|[1-9]부|희망부", message = "유효한 부수가 아닙니다. (ACE, 1부~9부, 희망부)")
+    @NotBlank(message = "관내부수는 필수입니다.")
+    @Pattern(regexp = "^(-3|-2|-1|0|[1-9]|1[0-3])부$", message = "유효한 관내부수가 아닙니다. (-3부~13부)")
     String division,
+
+    @Pattern(regexp = "^(ACE|[1-9]부|희망부)$", message = "유효한 오픈부수가 아닙니다. (ACE, 1부~9부, 희망부)")
+    String openDivision,
 
     @Size(max = 50, message = "소속 클럽명은 최대 50자입니다.")
     String clubName,
@@ -30,4 +33,10 @@ public record MemberRequest(
 
     @Positive(message = "유효한 userId여야 합니다.")
     Integer userId
-) {}
+) {
+    public MemberRequest {
+        if (openDivision != null && openDivision.isEmpty()) {
+            openDivision = null;
+        }
+    }
+}
