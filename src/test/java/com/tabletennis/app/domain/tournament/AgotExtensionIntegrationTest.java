@@ -548,6 +548,7 @@ class AgotExtensionIntegrationTest extends ApiIntegrationTest {
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.paths['/api/v1/tournaments/{year}/{id}/summary']").exists())
             .andExpect(jsonPath("$.paths['/api/v1/members']").exists())
+            .andExpect(jsonPath("$.paths['/api/v1/members/bulk']").exists())
             .andExpect(jsonPath("$.paths['/api/v1/members/{memberId}']").exists())
             .andExpect(jsonPath("$.paths['/api/v1/event-criteria']").exists())
             .andExpect(jsonPath("$.paths['/api/v1/event-criteria/{criteriaId}']").exists())
@@ -560,6 +561,8 @@ class AgotExtensionIntegrationTest extends ApiIntegrationTest {
             .andExpect(jsonPath("$.paths['/api/v1/tournaments/{year}/{id}/backup']").exists())
             .andExpect(jsonPath("$.paths['/api/v1/tournaments/restore']").exists())
             .andExpect(jsonPath("$.components.schemas.MemberResponse").exists())
+            .andExpect(jsonPath("$.components.schemas.MemberBulkRequest").exists())
+            .andExpect(jsonPath("$.components.schemas.MemberBulkResponse").exists())
             .andExpect(jsonPath("$.components.schemas.EventCriteriaResponse").exists())
             .andExpect(jsonPath("$.components.schemas.TournamentSummaryResponse").exists())
             .andExpect(jsonPath("$.components.schemas.EntryResponse").exists())
@@ -578,6 +581,7 @@ class AgotExtensionIntegrationTest extends ApiIntegrationTest {
             "/api/v1/tournaments/{year}/{id}/summary",
             "/api/v1/tournaments/{year}/{tournamentId}/competitions",
             "/api/v1/members",
+            "/api/v1/members/bulk",
             "/api/v1/members/{memberId}",
             "/api/v1/event-criteria",
             "/api/v1/event-criteria/{criteriaId}",
@@ -613,6 +617,18 @@ class AgotExtensionIntegrationTest extends ApiIntegrationTest {
         assertThat(schemas.path("MemberResponse").path("properties").has("openDivision")).isTrue();
         assertThat(schemas.path("EntryMemberItem").path("properties").has("openDivision")).isTrue();
         assertThat(schemas.path("MemberSnapshot").path("properties").has("openDivision")).isTrue();
+
+        JsonNode bulkReqSchema = schemas.path("MemberBulkRequest");
+        assertThat(bulkReqSchema.path("properties").has("members")).isTrue();
+        assertThat(bulkReqSchema.path("properties").has("onDuplicate")).isTrue();
+        assertThat(bulkReqSchema.path("properties").path("members").path("maxItems").asInt()).isEqualTo(500);
+        JsonNode bulkResSchema = schemas.path("MemberBulkResponse");
+        assertThat(bulkResSchema.path("properties").has("totalCount")).isTrue();
+        assertThat(bulkResSchema.path("properties").has("createdCount")).isTrue();
+        assertThat(bulkResSchema.path("properties").has("skippedCount")).isTrue();
+        assertThat(bulkResSchema.path("properties").has("failedCount")).isTrue();
+        assertThat(bulkResSchema.path("properties").has("created")).isTrue();
+        assertThat(bulkResSchema.path("properties").has("errors")).isTrue();
     }
 
     @Test
@@ -830,5 +846,92 @@ class AgotExtensionIntegrationTest extends ApiIntegrationTest {
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.data[0].name").value("선수A_복원"))
             .andExpect(jsonPath("$.data[0].openDivision").value(nullValue()));
+    }
+
+    @Test
+    void memberBulkRegistrationPermissionsPartialSuccessAndDuplicatePolicies() throws Exception {
+        var normalUser = user("BulkNonAdmin");
+
+        Map<String, Object> validRow1 = Map.of("name", "일괄김", "gender", "M", "division", "-3부", "openDivision", "ACE", "clubName", "AGOT", "isLocal", true);
+        Map<String, Object> validRow2 = Map.of("name", "일괄이", "gender", "F", "division", "6부", "openDivision", "", "clubName", "MapoClub", "isLocal", true);
+        Map<String, Object> validRow3 = Map.of("name", "일괄박", "gender", "M", "division", "13부", "openDivision", "희망부", "clubName", "Seogyo", "isLocal", false);
+        Map<String, Object> invalidRow = Map.of("name", "홍길동", "gender", "M", "division", "14부", "clubName", "AGOT");
+
+        // 1) Auth checks: unauthenticated -> 401, non-ADMIN -> 403
+        mvc.perform(body(post("/api/v1/members/bulk"), Map.of("members", List.of(validRow1))))
+            .andExpect(status().isUnauthorized());
+        mvc.perform(body(post("/api/v1/members/bulk").with(member(normalUser.getUserId())), Map.of("members", List.of(validRow1))))
+            .andExpect(status().isForbidden());
+
+        // 2) Size constraints: empty -> 400, >500 -> 400, invalid onDuplicate -> 400
+        mvc.perform(body(post("/api/v1/members/bulk").with(admin()), Map.of("members", List.of())))
+            .andExpect(status().isBadRequest());
+        List<Map<String, Object>> over500 = Collections.nCopies(501, validRow1);
+        mvc.perform(body(post("/api/v1/members/bulk").with(admin()), Map.of("members", over500)))
+            .andExpect(status().isBadRequest());
+        mvc.perform(body(post("/api/v1/members/bulk").with(admin()), Map.of("members", List.of(validRow1), "onDuplicate", "UPDATE")))
+            .andExpect(status().isBadRequest());
+
+        // 3) 3 valid + 1 invalid mixed request -> partial success (createdCount=3, failedCount=1, index=3)
+        var mixedRes = mvc.perform(body(post("/api/v1/members/bulk").with(admin()), Map.of(
+            "members", List.of(validRow1, validRow2, validRow3, invalidRow)
+        ))).andExpect(status().isOk())
+            .andExpect(jsonPath("$.success").value(true))
+            .andExpect(jsonPath("$.data.totalCount").value(4))
+            .andExpect(jsonPath("$.data.createdCount").value(3))
+            .andExpect(jsonPath("$.data.skippedCount").value(0))
+            .andExpect(jsonPath("$.data.failedCount").value(1))
+            .andExpect(jsonPath("$.data.created.length()").value(3))
+            .andExpect(jsonPath("$.data.created[0].division").value("-3부"))
+            .andExpect(jsonPath("$.data.created[0].openDivision").value("ACE"))
+            .andExpect(jsonPath("$.data.created[1].openDivision").value(nullValue()))
+            .andExpect(jsonPath("$.data.created[2].division").value("13부"))
+            .andExpect(jsonPath("$.data.created[2].openDivision").value("희망부"))
+            .andExpect(jsonPath("$.data.errors.length()").value(1))
+            .andExpect(jsonPath("$.data.errors[0].index").value(3))
+            .andExpect(jsonPath("$.data.errors[0].name").value("홍길동"))
+            .andExpect(jsonPath("$.data.errors[0].message").isNotEmpty())
+            .andReturn();
+        assertThat(json.readTree(mixedRes.getResponse().getContentAsString()).path("data").path("errors").get(0).path("message").asText())
+            .contains("관내부수");
+
+        // 4) Duplicate policy tests (name + clubName trimmed & case-insensitive)
+        // 4a) Default onDuplicate = ALLOW -> duplicate (" 일괄김 ", "agot ") is created
+        mvc.perform(body(post("/api/v1/members/bulk").with(admin()), Map.of(
+            "members", List.of(Map.of("name", " 일괄김 ", "gender", "M", "division", "5부", "clubName", "agot "))
+        ))).andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.totalCount").value(1))
+            .andExpect(jsonPath("$.data.createdCount").value(1))
+            .andExpect(jsonPath("$.data.skippedCount").value(0))
+            .andExpect(jsonPath("$.data.failedCount").value(0));
+
+        // 4b) onDuplicate = SKIP -> existing (" 일괄김 ", "AGOT ") skipped, new player created
+        mvc.perform(body(post("/api/v1/members/bulk").with(admin()), Map.of(
+            "onDuplicate", "SKIP",
+            "members", List.of(
+                Map.of("name", " 일괄김 ", "gender", "M", "division", "5부", "clubName", "AGOT "),
+                Map.of("name", "신규최", "gender", "F", "division", "2부", "openDivision", "3부", "clubName", "AGOT")
+            )
+        ))).andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.totalCount").value(2))
+            .andExpect(jsonPath("$.data.createdCount").value(1))
+            .andExpect(jsonPath("$.data.skippedCount").value(1))
+            .andExpect(jsonPath("$.data.failedCount").value(0))
+            .andExpect(jsonPath("$.data.created[0].name").value("신규최"));
+
+        // 4c) onDuplicate = FAIL -> existing ("신규최", "agot") fails with error at index 0, another new player at index 1 succeeds
+        mvc.perform(body(post("/api/v1/members/bulk").with(admin()), Map.of(
+            "onDuplicate", "FAIL",
+            "members", List.of(
+                Map.of("name", "신규최", "gender", "F", "division", "2부", "clubName", "agot"),
+                Map.of("name", "신규정", "gender", "M", "division", "0부", "clubName", "AGOT")
+            )
+        ))).andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.totalCount").value(2))
+            .andExpect(jsonPath("$.data.createdCount").value(1))
+            .andExpect(jsonPath("$.data.skippedCount").value(0))
+            .andExpect(jsonPath("$.data.failedCount").value(1))
+            .andExpect(jsonPath("$.data.errors[0].index").value(0))
+            .andExpect(jsonPath("$.data.errors[0].name").value("신규최"));
     }
 }
