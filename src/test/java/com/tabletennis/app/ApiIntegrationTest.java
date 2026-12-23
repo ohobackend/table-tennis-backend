@@ -50,7 +50,7 @@ public abstract class ApiIntegrationTest {
     }
     protected String tournamentPath(JsonNode t) { return "/api/v1/tournaments/2026/"+t.get("tournamentId").asInt(); }
     protected JsonNode competition(JsonNode t,boolean groups) throws Exception {
-        return created(tournamentPath(t)+"/competitions",Map.of("competitionName","Final","competitionType","ROUND_ROBIN","matchFormat","SINGLES","competitionOrder",1,"hasGroups",groups?"Y":"N","playersPerGroup",4,"status","SCHEDULED"));
+        return created(tournamentPath(t)+"/competitions",Map.of("competitionName",groups?"GroupStage":"Final","competitionType","ROUND_ROBIN","matchFormat","SINGLES","competitionOrder",1,"hasGroups",groups?"Y":"N","playersPerGroup",4,"status","SCHEDULED"));
     }
     protected void register(JsonNode t,User u) throws Exception { created(tournamentPath(t)+"/participants",Map.of("userId",u.getUserId())); }
     protected JsonNode match(User a,User b) throws Exception {

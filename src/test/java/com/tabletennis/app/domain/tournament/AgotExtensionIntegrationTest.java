@@ -1,0 +1,589 @@
+package com.tabletennis.app.domain.tournament;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.tabletennis.app.ApiIntegrationTest;
+import org.junit.jupiter.api.Test;
+import java.util.*;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.nullValue;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
+
+class AgotExtensionIntegrationTest extends ApiIntegrationTest {
+
+    private long createMember(String name, String gender, String division, String clubName, boolean isLocal, Integer birthYear) throws Exception {
+        Map<String, Object> req = new LinkedHashMap<>();
+        req.put("name", name);
+        req.put("gender", gender);
+        req.put("division", division);
+        req.put("clubName", clubName);
+        req.put("birthYear", birthYear);
+        req.put("isLocal", isLocal);
+        req.put("isHopeEligible", "희망부".equals(division));
+        req.put("notes", name + " 메모");
+        req.put("userId", null);
+        JsonNode data = created("/api/v1/members", req);
+        return data.path("memberId").asLong();
+    }
+
+    @Test
+    void eventCriteriaSeedsAll25StandardCategoriesAndFilters() throws Exception {
+        // PermitAll without auth
+        var allRes = mvc.perform(get("/api/v1/event-criteria"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.success").value(true))
+            .andExpect(jsonPath("$.data.length()").value(25))
+            .andReturn();
+        JsonNode all = json.readTree(allRes.getResponse().getContentAsString()).path("data");
+        assertThat(all.get(0).path("displayOrder").asInt()).isEqualTo(1);
+        assertThat(all.get(0).path("name").asText()).isEqualTo("남자ACE~3부(오픈)");
+        assertThat(all.get(8).path("displayOrder").asInt()).isEqualTo(9);
+        assertThat(all.get(8).path("name").asText()).isEqualTo("여자1~3부(오픈)");
+        assertThat(all.get(24).path("displayOrder").asInt()).isEqualTo(25);
+        assertThat(all.get(24).path("name").asText()).isEqualTo("실버혼성복식(오픈)");
+
+        mvc.perform(get("/api/v1/event-criteria?category=SINGLES"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.length()").value(16));
+        mvc.perform(get("/api/v1/event-criteria?category=DOUBLES"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.length()").value(6))
+            .andExpect(jsonPath("$.data[0].maxHandicap").value(3));
+        mvc.perform(get("/api/v1/event-criteria?category=MIXED_DOUBLES"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.length()").value(3))
+            .andExpect(jsonPath("$.data[0].maxHandicap").value(3));
+
+        // Invalid category -> 400
+        mvc.perform(get("/api/v1/event-criteria?category=INVALID"))
+            .andExpect(status().isBadRequest());
+
+        // Single criteria #3 exact fields including nullable keys
+        mvc.perform(get("/api/v1/event-criteria/3"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.criteriaId").value(3))
+            .andExpect(jsonPath("$.data.category").value("SINGLES"))
+            .andExpect(jsonPath("$.data.categoryLabel").value("개인단식"))
+            .andExpect(jsonPath("$.data.name").value("남자6부(오픈)"))
+            .andExpect(jsonPath("$.data.gender").value("M"))
+            .andExpect(jsonPath("$.data.regionScope").value("OPEN"))
+            .andExpect(jsonPath("$.data.divisionRange").value("6부"))
+            .andExpect(jsonPath("$.data.handicapSumMin").value(nullValue()))
+            .andExpect(jsonPath("$.data.handicapSumMax").value(nullValue()))
+            .andExpect(jsonPath("$.data.maxHandicap").value(nullValue()))
+            .andExpect(jsonPath("$.data.displayOrder").value(3));
+    }
+
+    @Test
+    void membersCrudFilteringPermissionsAndEntryDeleteConflict() throws Exception {
+        var normalUser = user("Normal");
+
+        // Auth checks: POST requires ADMIN
+        mvc.perform(body(post("/api/v1/members"), Map.of("name", "홍길동", "gender", "M", "division", "6부")))
+            .andExpect(status().isUnauthorized());
+        mvc.perform(body(post("/api/v1/members").with(member(normalUser.getUserId())), Map.of("name", "홍길동", "gender", "M", "division", "6부")))
+            .andExpect(status().isForbidden());
+
+        // Validation error returns 400 + fieldErrors
+        mvc.perform(body(post("/api/v1/members").with(admin()), Map.of("name", "", "gender", "X", "division", "10부")))
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.error.fieldErrors.name").exists())
+            .andExpect(jsonPath("$.error.fieldErrors.gender").exists())
+            .andExpect(jsonPath("$.error.fieldErrors.division").exists());
+
+        long m1 = createMember("김민준", "M", "6부", "AGOT", true, 1965);
+        long m2 = createMember("이서연", "F", "4부", "마포탁구", false, 1988);
+        long m3 = createMember("박희망", "M", "희망부", "AGOT", true, 1995);
+
+        // PermitAll GET list (0-based page) + filters + keyword search
+        mvc.perform(get("/api/v1/members?keyword=AGOT&page=0&size=50&sort=name,asc"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.meta.page").value(0))
+            .andExpect(jsonPath("$.meta.total").value(2))
+            .andExpect(jsonPath("$.data[0].name").value("김민준"))
+            .andExpect(jsonPath("$.data[1].name").value("박희망"));
+
+        mvc.perform(get("/api/v1/members?division=4부&gender=F&isLocal=false"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.meta.total").value(1))
+            .andExpect(jsonPath("$.data[0].memberId").value(m2));
+
+        // Disallowed sort field -> safe 400 (never 500)
+        mvc.perform(get("/api/v1/members?sort=notExistingField,asc"))
+            .andExpect(status().isBadRequest());
+
+        // Single GET & PUT update
+        mvc.perform(get("/api/v1/members/" + m1))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.userId").value(nullValue()));
+
+        mvc.perform(body(put("/api/v1/members/" + m3).with(admin()), Map.of(
+            "name", "박희망수정",
+            "gender", "M",
+            "division", "8부",
+            "clubName", "AGOT",
+            "isLocal", true
+        ))).andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.name").value("박희망수정"))
+            .andExpect(jsonPath("$.data.division").value("8부"));
+
+        // Register m1 into an entry -> DELETE m1 must return 409 CONFLICT; unused m3 can be deleted
+        var t = created("/api/v1/tournaments", Map.of(
+            "tournamentYear", 2026,
+            "tournamentName", "AGOT 테스트 대회",
+            "region", "마포구",
+            "hostName", "AGOT",
+            "startDate", "2026-12-22",
+            "endDate", "2026-12-22"
+        ));
+        var comp = created(tournamentPath(t) + "/competitions", Map.of("criteriaId", 3));
+        int cid = comp.path("competitionId").asInt();
+        created("/api/v1/competitions/" + cid + "/entries", Map.of("memberIds", List.of(m1)));
+
+        mvc.perform(delete("/api/v1/members/" + m1).with(admin()))
+            .andExpect(status().isConflict());
+
+        mvc.perform(delete("/api/v1/members/" + m3).with(admin()))
+            .andExpect(status().isOk());
+        mvc.perform(get("/api/v1/members/" + m3))
+            .andExpect(status().isNotFound());
+    }
+
+    @Test
+    void entriesEligibilityDuplicatesDoublesCrossCheckAndPatch() throws Exception {
+        var t = created("/api/v1/tournaments", Map.of(
+            "tournamentYear", 2026,
+            "tournamentName", "자격검증 대회",
+            "region", "마포구",
+            "hostName", "AGOT",
+            "startDate", "2026-12-22",
+            "endDate", "2026-12-23"
+        ));
+        String tp = tournamentPath(t);
+
+        // Criteria auto-setup & duplicate competition name 409
+        var singlesLocal = created(tp + "/competitions", Map.of("criteriaId", 4)); // 남자6부(관내)
+        assertThat(singlesLocal.path("competitionName").asText()).isEqualTo("남자6부(관내)");
+        assertThat(singlesLocal.path("eventType").asText()).isEqualTo("SINGLES");
+        mvc.perform(body(post(tp + "/competitions").with(admin()), Map.of("criteriaId", 4)))
+            .andExpect(status().isConflict());
+
+        var menDoubles = created(tp + "/competitions", Map.of("criteriaId", 17)); // 남자오픈복식 부수합 5~12(오픈)
+        var mixedDoubles = created(tp + "/competitions", Map.of("criteriaId", 23)); // 혼합복식 부수합 4~12(오픈)
+
+        long mLocal6 = createMember("김관내", "M", "6부", "AGOT", true, 1980);
+        long mOutsider6 = createMember("박관외", "M", "6부", "강남탁구", false, 1982);
+        long mAce = createMember("최에이스", "M", "ACE", "AGOT", true, 1990);
+        long fFive = createMember("정오부", "F", "5부", "AGOT", true, 1992);
+
+        int singlesCid = singlesLocal.path("competitionId").asInt();
+        var e1 = created("/api/v1/competitions/" + singlesCid + "/entries", Map.of("memberIds", List.of(mLocal6)));
+        assertThat(e1.path("eligibilityStatus").asText()).isEqualTo("CONFIRMED");
+        assertThat(e1.path("eligibilityMessage").isNull()).isTrue();
+
+        // Duplicate player in same competition -> 409
+        mvc.perform(body(post("/api/v1/competitions/" + singlesCid + "/entries").with(admin()), Map.of("memberIds", List.of(mLocal6))))
+            .andExpect(status().isConflict());
+
+        // Non-local player in LOCAL event -> WARNING with message
+        var e2 = created("/api/v1/competitions/" + singlesCid + "/entries", Map.of("memberIds", List.of(mOutsider6)));
+        assertThat(e2.path("eligibilityStatus").asText()).isEqualTo("WARNING");
+        assertThat(e2.path("eligibilityMessage").asText()).contains("관내");
+
+        // Admin overrides WARNING -> CONFIRMED and sets seedNumber via PATCH
+        long e2Id = e2.path("entryId").asLong();
+        mvc.perform(body(patch("/api/v1/competitions/" + singlesCid + "/entries/" + e2Id).with(admin()),
+            Map.of("attended", true, "eligibilityStatus", "CONFIRMED", "seedNumber", 1)))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.eligibilityStatus").value("CONFIRMED"))
+            .andExpect(jsonPath("$.data.seedNumber").value(1));
+
+        // Doubles entry: ACE(-1) + 6부(6) = 5 -> CONFIRMED for 5~12
+        int doublesCid = menDoubles.path("competitionId").asInt();
+        var dEntry = created("/api/v1/competitions/" + doublesCid + "/entries",
+            Map.of("memberIds", List.of(mAce, mLocal6)));
+        assertThat(dEntry.path("displayName").asText()).isEqualTo("최에이스 / 김관내");
+        assertThat(dEntry.path("eligibilityStatus").asText()).isEqualTo("CONFIRMED");
+
+        // Cross-duplicate: mAce already in DOUBLES cannot enter MIXED_DOUBLES in same tournament -> 409
+        int mixedCid = mixedDoubles.path("competitionId").asInt();
+        mvc.perform(body(post("/api/v1/competitions/" + mixedCid + "/entries").with(admin()),
+            Map.of("memberIds", List.of(mAce, fFive))))
+            .andExpect(status().isConflict());
+    }
+
+    @Test
+    void fullWorkflowDrawMatchResultStandingsAwardsSummaryAndBackupRestore() throws Exception {
+        // 1. Create tournament with region & hostName
+        var t = created("/api/v1/tournaments", Map.of(
+            "tournamentYear", 2026,
+            "tournamentName", "AGOT 친선 탁구대회",
+            "region", "마포구",
+            "hostName", "AGOT",
+            "location", "AGOT 탁구장",
+            "startDate", "2026-12-22",
+            "endDate", "2026-12-22"
+        ));
+        int tid = t.path("tournamentId").asInt();
+        String tp = "/api/v1/tournaments/2026/" + tid;
+        assertThat(t.path("region").asText()).isEqualTo("마포구");
+        assertThat(t.path("hostName").asText()).isEqualTo("AGOT");
+        assertThat(t.path("competitionCount").asInt()).isEqualTo(0);
+        assertThat(t.path("progressRate").asDouble()).isEqualTo(0.0);
+
+        // 2. Create competition via criteriaId=3 (남자6부(오픈))
+        var comp = created(tp + "/competitions", Map.of("criteriaId", 3));
+        int cid = comp.path("competitionId").asInt();
+
+        // 3. Create 5 members; 4 attended=true, 1 attended=false
+        long m1 = createMember("김민준", "M", "6부", "AGOT", true, 1980);
+        long m2 = createMember("박성호", "M", "6부", "마포클", true, 1981);
+        long m3 = createMember("이준영", "M", "6부", "서교클", true, 1982);
+        long m4 = createMember("최동현", "M", "6부", "합정클", true, 1983);
+        long m5 = createMember("정불참", "M", "6부", "망원클", true, 1984);
+
+        var e1 = created("/api/v1/competitions/" + cid + "/entries", Map.of("memberIds", List.of(m1), "seedNumber", 1));
+        var e2 = created("/api/v1/competitions/" + cid + "/entries", Map.of("memberIds", List.of(m2), "seedNumber", 2));
+        var e3 = created("/api/v1/competitions/" + cid + "/entries", Map.of("memberIds", List.of(m3)));
+        var e4 = created("/api/v1/competitions/" + cid + "/entries", Map.of("memberIds", List.of(m4)));
+        var e5 = created("/api/v1/competitions/" + cid + "/entries", Map.of("memberIds", List.of(m5)));
+
+        // Mark e2..e5 absent -> only 1 attended -> POST /draw must return 422 UNPROCESSABLE_ENTITY
+        for (var en : List.of(e2, e3, e4, e5)) {
+            mvc.perform(body(patch("/api/v1/competitions/" + cid + "/entries/" + en.path("entryId").asLong()).with(admin()),
+                Map.of("attended", false))).andExpect(status().isOk());
+        }
+        mvc.perform(body(post("/api/v1/competitions/" + cid + "/draw").with(admin()), Map.of("groupCount", 2)))
+            .andExpect(status().isUnprocessableEntity());
+
+        // Restore attendance for e2, e3, e4 (keep e5 absent -> 4 attended entries)
+        for (var en : List.of(e2, e3, e4)) {
+            mvc.perform(body(patch("/api/v1/competitions/" + cid + "/entries/" + en.path("entryId").asLong()).with(admin()),
+                Map.of("attended", true))).andExpect(status().isOk());
+        }
+
+        // 4. Generate draw: 2 groups (2 entries each -> L-01, L-02) + knockout (4강 T-01, T-02 + 결승 T-03) = 5 matches
+        var drawRes = mvc.perform(body(post("/api/v1/competitions/" + cid + "/draw").with(admin()), Map.of(
+            "format", "GROUP_THEN_KNOCKOUT",
+            "groupCount", 2,
+            "qualifyPerGroup", 2,
+            "bestOf", 5,
+            "tableCount", 2,
+            "spreadSameClub", true,
+            "regenerate", true,
+            "force", false
+        ))).andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.attendedEntryCount").value(4))
+            .andExpect(jsonPath("$.data.groups.length()").value(2))
+            .andExpect(jsonPath("$.data.groups[0].groupName").value("A조"))
+            .andExpect(jsonPath("$.data.groups[1].groupName").value("B조"))
+            .andExpect(jsonPath("$.data.knockout.length()").value(2))
+            .andReturn();
+        JsonNode draw = json.readTree(drawRes.getResponse().getContentAsString()).path("data");
+        int gAId = draw.path("groups").get(0).path("groupId").asInt();
+        int l01Id = draw.path("groups").get(0).path("matches").get(0).path("matchId").asInt();
+        int l02Id = draw.path("groups").get(1).path("matches").get(0).path("matchId").asInt();
+        assertThat(draw.path("groups").get(0).path("matches").get(0).path("matchCode").asText()).isEqualTo("L-01");
+        assertThat(draw.path("groups").get(0).path("matches").get(0).path("rotation").asInt()).isEqualTo(1);
+        assertThat(draw.path("knockout").get(0).path("matches").get(0).path("matchCode").asText()).isEqualTo("T-01");
+
+        // 5. Filter matches by stage/groupId/status
+        mvc.perform(get("/api/v1/competitions/" + cid + "/matches?stage=GROUP&groupId=" + gAId + "&status=SCHEDULED"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.meta.total").value(1))
+            .andExpect(jsonPath("$.data[0].matchCode").value("L-01"))
+            .andExpect(jsonPath("$.data[0].groupName").value("A조"));
+
+        // 6. Save match result for L-01 WITHOUT sets (sets-only 3:0!)
+        mvc.perform(body(put("/api/v1/matches/" + l01Id + "/result").with(admin()), Map.of(
+            "sideASets", 3,
+            "sideBSets", 0,
+            "sets", List.of()
+        ))).andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.status").value("COMPLETED"))
+            .andExpect(jsonPath("$.data.winnerSide").value("SIDE_A"))
+            .andExpect(jsonPath("$.data.winnerName").exists());
+
+        // Check standings after 1 match: winner has setsLost=0, setsWon=3 -> setRatio=null, setRatioDisplay="∞"
+        mvc.perform(get("/api/v1/competitions/" + cid + "/standings"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.groups[0].rows[0].rank").value(1))
+            .andExpect(jsonPath("$.data.groups[0].rows[0].setsWon").value(3))
+            .andExpect(jsonPath("$.data.groups[0].rows[0].setsLost").value(0))
+            .andExpect(jsonPath("$.data.groups[0].rows[0].setRatio").value(nullValue()))
+            .andExpect(jsonPath("$.data.groups[0].rows[0].setRatioDisplay").value("∞"));
+
+        // Also check /api/v1/groups/{id}/ranking returns explicit rows for entry-based group
+        mvc.perform(get("/api/v1/groups/" + gAId + "/ranking"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data[0].setRatio").value(nullValue()))
+            .andExpect(jsonPath("$.data[0].setRatioDisplay").value("∞"));
+
+        // Dashboard summary reflects 5 total matches, 1 completed = 20.0%
+        mvc.perform(get(tp + "/summary"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.region").value("마포구"))
+            .andExpect(jsonPath("$.data.hostName").value("AGOT"))
+            .andExpect(jsonPath("$.data.entryCount").value(5))
+            .andExpect(jsonPath("$.data.competitionCount").value(1))
+            .andExpect(jsonPath("$.data.totalMatches").value(5))
+            .andExpect(jsonPath("$.data.completedMatches").value(1))
+            .andExpect(jsonPath("$.data.progressRate").value(20.0))
+            .andExpect(jsonPath("$.data.pipeline.drawsGenerated").value(1))
+            .andExpect(jsonPath("$.data.pipeline.resultsCompleted").value(1));
+
+        // Regenerate or reset draw with force=false when COMPLETED match exists -> 409 CONFLICT
+        mvc.perform(body(post("/api/v1/competitions/" + cid + "/draw").with(admin()), Map.of("force", false)))
+            .andExpect(status().isConflict());
+        mvc.perform(delete("/api/v1/competitions/" + cid + "/draw?force=false").with(admin()))
+            .andExpect(status().isConflict());
+
+        // Invalid result checks: 2:1 in bestOf=5 -> 400; invalid deuce 11:10 -> 400
+        mvc.perform(body(put("/api/v1/matches/" + l02Id + "/result").with(admin()), Map.of(
+            "sideASets", 2, "sideBSets", 1
+        ))).andExpect(status().isBadRequest());
+        mvc.perform(body(put("/api/v1/matches/" + l02Id + "/result").with(admin()), Map.of(
+            "sideASets", 3, "sideBSets", 0,
+            "sets", List.of(
+                Map.of("setNumber", 1, "sideAPoint", 11, "sideBPoint", 10),
+                Map.of("setNumber", 2, "sideAPoint", 11, "sideBPoint", 5),
+                Map.of("setNumber", 3, "sideAPoint", 11, "sideBPoint", 6)
+            )
+        ))).andExpect(status().isBadRequest());
+
+        // Complete L-02 WITH valid detailed sets (including 12:10 deuce) -> triggers knockout seeding!
+        mvc.perform(body(put("/api/v1/matches/" + l02Id + "/result").with(admin()), Map.of(
+            "sideASets", 3,
+            "sideBSets", 1,
+            "sets", List.of(
+                Map.of("setNumber", 1, "sideAPoint", 11, "sideBPoint", 7),
+                Map.of("setNumber", 2, "sideAPoint", 8, "sideBPoint", 11),
+                Map.of("setNumber", 3, "sideAPoint", 11, "sideBPoint", 9),
+                Map.of("setNumber", 4, "sideAPoint", 12, "sideBPoint", 10)
+            )
+        ))).andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.status").value("COMPLETED"));
+
+        // Fetch knockout matches T-01, T-02, T-03 and complete them -> verify automatic winner advancement to Final T-03
+        var updatedDrawRes = mvc.perform(get("/api/v1/competitions/" + cid + "/draw")).andExpect(status().isOk()).andReturn();
+        JsonNode updatedDraw = json.readTree(updatedDrawRes.getResponse().getContentAsString()).path("data");
+        int t01Id = updatedDraw.path("knockout").get(0).path("matches").get(0).path("matchId").asInt();
+        int t02Id = updatedDraw.path("knockout").get(0).path("matches").get(1).path("matchId").asInt();
+        int t03Id = updatedDraw.path("knockout").get(1).path("matches").get(0).path("matchId").asInt();
+
+        var t01Done = mvc.perform(body(put("/api/v1/matches/" + t01Id + "/result").with(admin()), Map.of("sideASets", 3, "sideBSets", 1)))
+            .andExpect(status().isOk()).andReturn();
+        long finalistA = json.readTree(t01Done.getResponse().getContentAsString()).path("data").path("sideAEntryId").asLong();
+
+        var t02Done = mvc.perform(body(put("/api/v1/matches/" + t02Id + "/result").with(admin()), Map.of("sideASets", 2, "sideBSets", 3)))
+            .andExpect(status().isOk()).andReturn();
+        long finalistB = json.readTree(t02Done.getResponse().getContentAsString()).path("data").path("sideBEntryId").asLong();
+
+        // Final T-03 now has finalistA vs finalistB automatically populated!
+        mvc.perform(get("/api/v1/matches/" + t03Id))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.sideAEntryId").value(finalistA))
+            .andExpect(jsonPath("$.data.sideBEntryId").value(finalistB));
+
+        mvc.perform(body(put("/api/v1/matches/" + t03Id + "/result").with(admin()), Map.of("sideASets", 3, "sideBSets", 2)))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.status").value("COMPLETED"));
+
+        // 7. Save & confirm awards (1st, 2nd, joint 3rd x2)
+        long e1Id = e1.path("entryId").asLong();
+        long e2Id = e2.path("entryId").asLong();
+        long e3Id = e3.path("entryId").asLong();
+        long e4Id = e4.path("entryId").asLong();
+
+        mvc.perform(body(put("/api/v1/competitions/" + cid + "/awards").with(admin()), Map.of(
+            "awards", List.of(
+                Map.of("place", 1, "entryId", e1Id),
+                Map.of("place", 2, "entryId", e2Id),
+                Map.of("place", 3, "entryId", e3Id),
+                Map.of("place", 3, "entryId", e4Id)
+            ),
+            "confirmed", true
+        ))).andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.confirmed").value(true))
+            .andExpect(jsonPath("$.data.awards.length()").value(4))
+            .andExpect(jsonPath("$.data.awards[2].placeLabel").value("공동 3위"));
+
+        mvc.perform(get("/api/v1/competitions/" + cid + "/awards"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.confirmed").value(true))
+            .andExpect(jsonPath("$.data.awards.length()").value(4));
+
+        // 8. Backup & Restore (copy + overwrite)
+        mvc.perform(get(tp + "/backup")).andExpect(status().isUnauthorized());
+        var backupRes = mvc.perform(get(tp + "/backup").with(admin()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.schemaVersion").value("agot-1.0"))
+            .andExpect(jsonPath("$.data.competitions.length()").value(1))
+            .andExpect(jsonPath("$.data.entries.length()").value(5))
+            .andExpect(jsonPath("$.data.matches.length()").value(5))
+            .andExpect(jsonPath("$.data.awards.length()").value(4))
+            .andReturn();
+        JsonNode backupPayload = json.readTree(backupRes.getResponse().getContentAsString()).path("data");
+
+        // Restore mode=copy -> new tournamentId with all competitions/entries/matches/awards intact
+        var copyRestoreRes = mvc.perform(body(post("/api/v1/tournaments/restore?mode=copy").with(admin()), backupPayload))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.mode").value("copy"))
+            .andExpect(jsonPath("$.data.restoredCompetitions").value(1))
+            .andExpect(jsonPath("$.data.restoredEntries").value(5))
+            .andExpect(jsonPath("$.data.restoredMatches").value(5))
+            .andExpect(jsonPath("$.data.restoredAwards").value(4))
+            .andReturn();
+        int copiedTid = json.readTree(copyRestoreRes.getResponse().getContentAsString()).path("data").path("tournamentId").asInt();
+        assertThat(copiedTid).isNotEqualTo(tid);
+        mvc.perform(get("/api/v1/tournaments/2026/" + copiedTid + "/summary"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.totalMatches").value(5))
+            .andExpect(jsonPath("$.data.completedMatches").value(5))
+            .andExpect(jsonPath("$.data.progressRate").value(100.0));
+
+        // Reset original competition draw with force=true, then restore mode=overwrite to bring everything back
+        mvc.perform(delete("/api/v1/competitions/" + cid + "/draw?force=true").with(admin()))
+            .andExpect(status().isOk());
+        mvc.perform(get(tp + "/summary"))
+            .andExpect(jsonPath("$.data.totalMatches").value(0));
+
+        mvc.perform(body(post("/api/v1/tournaments/restore?mode=overwrite").with(admin()), backupPayload))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.mode").value("overwrite"))
+            .andExpect(jsonPath("$.data.tournamentId").value(tid))
+            .andExpect(jsonPath("$.data.restoredMatches").value(5));
+        mvc.perform(get(tp + "/summary"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.totalMatches").value(5))
+            .andExpect(jsonPath("$.data.completedMatches").value(5));
+    }
+
+    @Test
+    void threeWayTieBreakBySetRatioAndUnresolvedWhenSetsOnlyEqual() throws Exception {
+        var t = created("/api/v1/tournaments", Map.of(
+            "tournamentYear", 2026, "tournamentName", "동률산정 테스트",
+            "startDate", "2026-12-22", "endDate", "2026-12-22"
+        ));
+        var comp = created(tournamentPath(t) + "/competitions", Map.of("criteriaId", 3));
+        int cid = comp.path("competitionId").asInt();
+
+        long m1 = createMember("선수A", "M", "6부", "클럽1", true, 1980);
+        long m2 = createMember("선수B", "M", "6부", "클럽2", true, 1981);
+        long m3 = createMember("선수C", "M", "6부", "클럽3", true, 1982);
+        long eA = created("/api/v1/competitions/" + cid + "/entries", Map.of("memberIds", List.of(m1))).path("entryId").asLong();
+        long eB = created("/api/v1/competitions/" + cid + "/entries", Map.of("memberIds", List.of(m2))).path("entryId").asLong();
+        long eC = created("/api/v1/competitions/" + cid + "/entries", Map.of("memberIds", List.of(m3))).path("entryId").asLong();
+
+        var drawRes = mvc.perform(body(post("/api/v1/competitions/" + cid + "/draw").with(admin()), Map.of(
+            "format", "ROUND_ROBIN", "groupCount", 1, "bestOf", 5, "tableCount", 1
+        ))).andExpect(status().isOk()).andReturn();
+        JsonNode matches = json.readTree(drawRes.getResponse().getContentAsString()).path("data").path("groups").get(0).path("matches");
+
+        // First make all three 1W 1L with identical 3:0 wins (sets-only, no points) -> tieUnresolved = true, all rank 1
+        for (JsonNode m : matches) {
+            long sideA = m.path("sideAEntryId").asLong();
+            long sideB = m.path("sideBEntryId").asLong();
+            int mid = m.path("matchId").asInt();
+            // Cycle: eA > eB, eB > eC, eC > eA
+            boolean aWins = (sideA == eA && sideB == eB) || (sideA == eB && sideB == eC) || (sideA == eC && sideB == eA);
+            mvc.perform(body(put("/api/v1/matches/" + mid + "/result").with(admin()), Map.of(
+                "sideASets", aWins ? 3 : 0,
+                "sideBSets", aWins ? 0 : 3
+            ))).andExpect(status().isOk());
+        }
+
+        mvc.perform(get("/api/v1/competitions/" + cid + "/standings"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.groups[0].tieUnresolved").value(true))
+            .andExpect(jsonPath("$.data.groups[0].rows[0].rank").value(1))
+            .andExpect(jsonPath("$.data.groups[0].rows[1].rank").value(1))
+            .andExpect(jsonPath("$.data.groups[0].rows[2].rank").value(1));
+
+        // Update scores so set ratios separate them: eA beats eB 3:0, eB beats eC 3:1, eC beats eA 3:2
+        // eA: 5/3 (1.67) > eC: 4/5 (0.80) > eB: 3/4 (0.75) -> tieUnresolved = false!
+        for (JsonNode m : matches) {
+            long sideA = m.path("sideAEntryId").asLong();
+            long sideB = m.path("sideBEntryId").asLong();
+            int mid = m.path("matchId").asInt();
+            int aSets, bSets;
+            if ((sideA == eA && sideB == eB) || (sideA == eB && sideB == eA)) {
+                aSets = sideA == eA ? 3 : 0; bSets = sideA == eA ? 0 : 3;
+            } else if ((sideA == eB && sideB == eC) || (sideA == eC && sideB == eB)) {
+                aSets = sideA == eB ? 3 : 1; bSets = sideA == eB ? 1 : 3;
+            } else {
+                aSets = sideA == eC ? 3 : 2; bSets = sideA == eC ? 2 : 3;
+            }
+            mvc.perform(body(put("/api/v1/matches/" + mid + "/result").with(admin()), Map.of(
+                "sideASets", aSets, "sideBSets", bSets
+            ))).andExpect(status().isOk());
+        }
+
+        mvc.perform(get("/api/v1/competitions/" + cid + "/standings"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.groups[0].tieUnresolved").value(false))
+            .andExpect(jsonPath("$.data.groups[0].rows[0].entryId").value(eA))
+            .andExpect(jsonPath("$.data.groups[0].rows[0].rank").value(1))
+            .andExpect(jsonPath("$.data.groups[0].rows[1].entryId").value(eC))
+            .andExpect(jsonPath("$.data.groups[0].rows[1].rank").value(2))
+            .andExpect(jsonPath("$.data.groups[0].rows[2].entryId").value(eB))
+            .andExpect(jsonPath("$.data.groups[0].rows[2].rank").value(3));
+    }
+
+    @Test
+    void openApiDocsExposesAllNewEndpointsWithConcreteTypedResponseSchemas() throws Exception {
+        var res = mvc.perform(get("/v3/api-docs"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.paths['/api/v1/tournaments/{year}/{id}/summary']").exists())
+            .andExpect(jsonPath("$.paths['/api/v1/members']").exists())
+            .andExpect(jsonPath("$.paths['/api/v1/members/{memberId}']").exists())
+            .andExpect(jsonPath("$.paths['/api/v1/event-criteria']").exists())
+            .andExpect(jsonPath("$.paths['/api/v1/event-criteria/{criteriaId}']").exists())
+            .andExpect(jsonPath("$.paths['/api/v1/competitions/{competitionId}/entries']").exists())
+            .andExpect(jsonPath("$.paths['/api/v1/competitions/{competitionId}/entries/{entryId}']").exists())
+            .andExpect(jsonPath("$.paths['/api/v1/competitions/{competitionId}/draw']").exists())
+            .andExpect(jsonPath("$.paths['/api/v1/matches/{matchId}/result']").exists())
+            .andExpect(jsonPath("$.paths['/api/v1/competitions/{competitionId}/standings']").exists())
+            .andExpect(jsonPath("$.paths['/api/v1/competitions/{competitionId}/awards']").exists())
+            .andExpect(jsonPath("$.paths['/api/v1/tournaments/{year}/{id}/backup']").exists())
+            .andExpect(jsonPath("$.paths['/api/v1/tournaments/restore']").exists())
+            .andExpect(jsonPath("$.components.schemas.MemberResponse").exists())
+            .andExpect(jsonPath("$.components.schemas.EventCriteriaResponse").exists())
+            .andExpect(jsonPath("$.components.schemas.TournamentSummaryResponse").exists())
+            .andExpect(jsonPath("$.components.schemas.EntryResponse").exists())
+            .andExpect(jsonPath("$.components.schemas.DrawResponse").exists())
+            .andExpect(jsonPath("$.components.schemas.MatchResponse").exists())
+            .andExpect(jsonPath("$.components.schemas.StandingsResponse").exists())
+            .andExpect(jsonPath("$.components.schemas.CompetitionAwardsResponse").exists())
+            .andExpect(jsonPath("$.components.schemas.TournamentBackupPayload").exists())
+            .andExpect(jsonPath("$.components.schemas.TournamentRestoreResponse").exists())
+            .andReturn();
+
+        JsonNode doc = json.readTree(res.getResponse().getContentAsString());
+        List<String> targetPaths = List.of(
+            "/api/v1/tournaments",
+            "/api/v1/tournaments/{year}/{id}",
+            "/api/v1/tournaments/{year}/{id}/summary",
+            "/api/v1/tournaments/{year}/{tournamentId}/competitions",
+            "/api/v1/members",
+            "/api/v1/members/{memberId}",
+            "/api/v1/event-criteria",
+            "/api/v1/event-criteria/{criteriaId}",
+            "/api/v1/competitions/{competitionId}/entries",
+            "/api/v1/competitions/{competitionId}/entries/{entryId}",
+            "/api/v1/competitions/{competitionId}/draw",
+            "/api/v1/competitions/{competitionId}/matches",
+            "/api/v1/matches/{matchId}/result",
+            "/api/v1/competitions/{competitionId}/standings",
+            "/api/v1/groups/{id}/ranking",
+            "/api/v1/competitions/{competitionId}/awards",
+            "/api/v1/tournaments/{year}/{id}/backup",
+            "/api/v1/tournaments/restore"
+        );
+        for (String p : targetPaths) {
+            String pathJson = doc.path("paths").path(p).toString();
+            assertThat(pathJson).as("Path " + p + " must not erase schema to ApiResponseObject")
+                .doesNotContain("ApiResponseObject");
+        }
+    }
+}
