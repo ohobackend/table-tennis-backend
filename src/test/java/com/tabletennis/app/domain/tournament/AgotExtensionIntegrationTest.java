@@ -1,8 +1,12 @@
 package com.tabletennis.app.domain.tournament;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.tabletennis.app.ApiIntegrationTest;
+import com.tabletennis.app.domain.entry.CompetitionEntryService;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import jakarta.persistence.EntityManager;
 import java.util.*;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.nullValue;
@@ -11,15 +15,23 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 class AgotExtensionIntegrationTest extends ApiIntegrationTest {
 
+    @Autowired
+    private EntityManager em;
+
     private long createMember(String name, String gender, String division, String clubName, boolean isLocal, Integer birthYear) throws Exception {
+        return createMember(name, gender, division, null, clubName, isLocal, birthYear);
+    }
+
+    private long createMember(String name, String gender, String division, String openDivision, String clubName, boolean isLocal, Integer birthYear) throws Exception {
         Map<String, Object> req = new LinkedHashMap<>();
         req.put("name", name);
         req.put("gender", gender);
         req.put("division", division);
+        req.put("openDivision", openDivision);
         req.put("clubName", clubName);
         req.put("birthYear", birthYear);
         req.put("isLocal", isLocal);
-        req.put("isHopeEligible", "희망부".equals(division));
+        req.put("isHopeEligible", "희망부".equals(division) || "희망부".equals(openDivision));
         req.put("notes", name + " 메모");
         req.put("userId", null);
         JsonNode data = created("/api/v1/members", req);
@@ -85,7 +97,7 @@ class AgotExtensionIntegrationTest extends ApiIntegrationTest {
             .andExpect(status().isForbidden());
 
         // Validation error returns 400 + fieldErrors
-        mvc.perform(body(post("/api/v1/members").with(admin()), Map.of("name", "", "gender", "X", "division", "10부")))
+        mvc.perform(body(post("/api/v1/members").with(admin()), Map.of("name", "", "gender", "X", "division", "14부")))
             .andExpect(status().isBadRequest())
             .andExpect(jsonPath("$.error.fieldErrors.name").exists())
             .andExpect(jsonPath("$.error.fieldErrors.gender").exists())
@@ -93,7 +105,7 @@ class AgotExtensionIntegrationTest extends ApiIntegrationTest {
 
         long m1 = createMember("김민준", "M", "6부", "AGOT", true, 1965);
         long m2 = createMember("이서연", "F", "4부", "마포탁구", false, 1988);
-        long m3 = createMember("박희망", "M", "희망부", "AGOT", true, 1995);
+        long m3 = createMember("박희망", "M", "13부", "희망부", "AGOT", true, 1995);
 
         // PermitAll GET list (0-based page) + filters + keyword search
         mvc.perform(get("/api/v1/members?keyword=AGOT&page=0&size=50&sort=name,asc"))
@@ -173,7 +185,7 @@ class AgotExtensionIntegrationTest extends ApiIntegrationTest {
 
         long mLocal6 = createMember("김관내", "M", "6부", "AGOT", true, 1980);
         long mOutsider6 = createMember("박관외", "M", "6부", "강남탁구", false, 1982);
-        long mAce = createMember("최에이스", "M", "ACE", "AGOT", true, 1990);
+        long mAce = createMember("최에이스", "M", "-1부", "ACE", "AGOT", true, 1990);
         long fFive = createMember("정오부", "F", "5부", "AGOT", true, 1992);
 
         int singlesCid = singlesLocal.path("competitionId").asInt();
@@ -585,5 +597,238 @@ class AgotExtensionIntegrationTest extends ApiIntegrationTest {
             assertThat(pathJson).as("Path " + p + " must not erase schema to ApiResponseObject")
                 .doesNotContain("ApiResponseObject");
         }
+
+        // Verify MemberRequest.division pattern & openDivision field across all required schemas
+        JsonNode schemas = doc.path("components").path("schemas");
+        JsonNode memberReqSchema = schemas.path("MemberRequest");
+        assertThat(memberReqSchema.path("properties").path("division").path("pattern").asText())
+            .isEqualTo("^(-3|-2|-1|0|[1-9]|1[0-3])부$");
+        assertThat(memberReqSchema.path("properties").has("openDivision")).isTrue();
+        assertThat(memberReqSchema.path("properties").path("openDivision").path("pattern").asText())
+            .isEqualTo("^(ACE|[1-9]부|희망부)$");
+        List<String> reqFields = new ArrayList<>();
+        memberReqSchema.path("required").forEach(n -> reqFields.add(n.asText()));
+        assertThat(reqFields).contains("division").doesNotContain("openDivision");
+
+        assertThat(schemas.path("MemberResponse").path("properties").has("openDivision")).isTrue();
+        assertThat(schemas.path("EntryMemberItem").path("properties").has("openDivision")).isTrue();
+        assertThat(schemas.path("MemberSnapshot").path("properties").has("openDivision")).isTrue();
+    }
+
+    @Test
+    void memberDivisionAndOpenDivisionValidationNormalizationAndLegacyCompatibility() throws Exception {
+        // 1) Valid local divisions (-3부, 0부, 13부) & openDivision = null / "" / "ACE" / "6부" / "희망부"
+        Map<String, Object> reqNeg3 = new LinkedHashMap<>();
+        reqNeg3.put("name", "선수마삼");
+        reqNeg3.put("gender", "M");
+        reqNeg3.put("division", "-3부");
+        reqNeg3.put("openDivision", null);
+        JsonNode createdNeg3 = created("/api/v1/members", reqNeg3);
+        long idNeg3 = createdNeg3.path("memberId").asLong();
+        assertThat(createdNeg3.path("division").asText()).isEqualTo("-3부");
+        assertThat(createdNeg3.has("openDivision")).isTrue();
+        assertThat(createdNeg3.path("openDivision").isNull()).isTrue();
+
+        // Empty string "" in openDivision normalized to null on create
+        JsonNode createdZero = created("/api/v1/members", Map.of(
+            "name", "선수영부",
+            "gender", "M",
+            "division", "0부",
+            "openDivision", ""
+        ));
+        long idZero = createdZero.path("memberId").asLong();
+        assertThat(createdZero.path("division").asText()).isEqualTo("0부");
+        assertThat(createdZero.path("openDivision").isNull()).isTrue();
+
+        // division = "13부", openDivision = "희망부"
+        JsonNode created13 = created("/api/v1/members", Map.of(
+            "name", "선수십삼",
+            "gender", "F",
+            "division", "13부",
+            "openDivision", "희망부"
+        ));
+        long id13 = created13.path("memberId").asLong();
+        assertThat(created13.path("division").asText()).isEqualTo("13부");
+        assertThat(created13.path("openDivision").asText()).isEqualTo("희망부");
+
+        // Update tests with "ACE", "6부", and "" -> null
+        mvc.perform(body(put("/api/v1/members/" + idNeg3).with(admin()), Map.of(
+            "name", "선수마삼",
+            "gender", "M",
+            "division", "-2부",
+            "openDivision", "ACE"
+        ))).andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.division").value("-2부"))
+            .andExpect(jsonPath("$.data.openDivision").value("ACE"));
+
+        mvc.perform(body(put("/api/v1/members/" + idZero).with(admin()), Map.of(
+            "name", "선수영부",
+            "gender", "M",
+            "division", "10부",
+            "openDivision", "6부"
+        ))).andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.division").value("10부"))
+            .andExpect(jsonPath("$.data.openDivision").value("6부"));
+
+        mvc.perform(body(put("/api/v1/members/" + id13).with(admin()), Map.of(
+            "name", "선수십삼",
+            "gender", "F",
+            "division", "13부",
+            "openDivision", ""
+        ))).andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.division").value("13부"))
+            .andExpect(jsonPath("$.data.openDivision").value(nullValue()));
+
+        // 2) Invalid division ("ACE", "14부", "-4부", "희망부") -> 400
+        for (String badDiv : List.of("ACE", "14부", "-4부", "희망부")) {
+            mvc.perform(body(post("/api/v1/members").with(admin()), Map.of(
+                "name", "검증실패",
+                "gender", "M",
+                "division", badDiv
+            ))).andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error.fieldErrors.division").exists());
+        }
+
+        // 3) Invalid openDivision ("-1부", "0부", "10부", "INVALID") -> 400
+        for (String badOpenDiv : List.of("-1부", "0부", "10부", "INVALID")) {
+            mvc.perform(body(post("/api/v1/members").with(admin()), Map.of(
+                "name", "검증실패",
+                "gender", "M",
+                "division", "5부",
+                "openDivision", badOpenDiv
+            ))).andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error.fieldErrors.openDivision").exists());
+        }
+
+        // 4) Legacy DB row compatibility: existing member rows with division="ACE" or "희망부" read cleanly
+        em.createNativeQuery("""
+            INSERT INTO member (name, gender, division, open_division, is_local, is_hope_eligible, created_at, updated_at)
+            VALUES ('레거시에이스', 'M', 'ACE', NULL, true, false, NOW(), NOW()),
+                   ('레거시희망', 'F', '희망부', NULL, true, true, NOW(), NOW())
+            """).executeUpdate();
+        em.flush();
+
+        mvc.perform(get("/api/v1/members?keyword=레거시"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.meta.total").value(2));
+    }
+
+    @Test
+    void openVsLocalDivisionPriorityFallbackParsingAndLegacyBackupRestore() throws Exception {
+        // 1) Unit check on divisionNumeric parsing for all values
+        assertThat(CompetitionEntryService.divisionNumeric("-3부")).isEqualTo(-3);
+        assertThat(CompetitionEntryService.divisionNumeric("-2부")).isEqualTo(-2);
+        assertThat(CompetitionEntryService.divisionNumeric("-1부")).isEqualTo(-1);
+        assertThat(CompetitionEntryService.divisionNumeric("0부")).isEqualTo(0);
+        assertThat(CompetitionEntryService.divisionNumeric("1부")).isEqualTo(1);
+        assertThat(CompetitionEntryService.divisionNumeric("9부")).isEqualTo(9);
+        assertThat(CompetitionEntryService.divisionNumeric("10부")).isEqualTo(10);
+        assertThat(CompetitionEntryService.divisionNumeric("11부")).isEqualTo(11);
+        assertThat(CompetitionEntryService.divisionNumeric("12부")).isEqualTo(12);
+        assertThat(CompetitionEntryService.divisionNumeric("13부")).isEqualTo(13);
+        assertThat(CompetitionEntryService.divisionNumeric("ACE")).isEqualTo(-1);
+        assertThat(CompetitionEntryService.divisionNumeric("희망부")).isEqualTo(10);
+
+        // 2) Setup tournament & OPEN / LOCAL competitions
+        var t = created("/api/v1/tournaments", Map.of(
+            "tournamentYear", 2026,
+            "tournamentName", "부수분리 검증 대회",
+            "region", "마포구",
+            "hostName", "AGOT",
+            "startDate", "2026-12-23",
+            "endDate", "2026-12-23"
+        ));
+        String tp = tournamentPath(t);
+
+        int openSingles6 = created(tp + "/competitions", Map.of("criteriaId", 3)).path("competitionId").asInt();  // 남자6부(오픈)
+        int openSinglesAce3 = created(tp + "/competitions", Map.of("criteriaId", 1)).path("competitionId").asInt(); // 남자ACE~3부(오픈)
+        int localSingles6 = created(tp + "/competitions", Map.of("criteriaId", 4)).path("competitionId").asInt(); // 남자6부(관내)
+        int localSingles7 = created(tp + "/competitions", Map.of("criteriaId", 5)).path("competitionId").asInt(); // 남자7부(관내)
+        int openDoubles = created(tp + "/competitions", Map.of("criteriaId", 17)).path("competitionId").asInt();  // 남자오픈복식 부수합 5~12(오픈)
+        int localDoubles = created(tp + "/competitions", Map.of("criteriaId", 18)).path("competitionId").asInt(); // 남자 상위부 부수합 10~15(관내)
+
+        // Player A: 관내 7부, 오픈 6부
+        long pA = createMember("선수A", "M", "7부", "6부", "AGOT", true, 1985);
+        // Player B: 관내 6부, 오픈 미등록(null) -> 오픈 종목에서 관내 6부 fallback!
+        long pB = createMember("선수B", "M", "6부", null, "마포클", true, 1986);
+        // Player C: 관내 7부, 오픈 ACE -> 오픈 종목에서 ACE(-1), 관내 종목에서 7부(7)!
+        long pC = createMember("선수C", "M", "7부", "ACE", "서교클", true, 1987);
+        // Player D: 관내 -3부, 오픈 미등록(null) -> 오픈 ACE~3부에서 -3부 fallback!
+        long pD = createMember("선수D", "M", "-3부", null, "합정클", true, 1988);
+
+        // OPEN singles 6부: pA uses openDivision="6부" -> CONFIRMED, divisionLabel="6부"
+        JsonNode eOpenA = created("/api/v1/competitions/" + openSingles6 + "/entries", Map.of("memberIds", List.of(pA)));
+        assertThat(eOpenA.path("eligibilityStatus").asText()).isEqualTo("CONFIRMED");
+        assertThat(eOpenA.path("divisionLabel").asText()).isEqualTo("6부");
+        assertThat(eOpenA.path("members").get(0).path("division").asText()).isEqualTo("7부");
+        assertThat(eOpenA.path("members").get(0).path("openDivision").asText()).isEqualTo("6부");
+
+        // OPEN singles 6부: pB has openDivision=null -> fallback to division="6부" -> CONFIRMED, divisionLabel="6부"
+        JsonNode eOpenB = created("/api/v1/competitions/" + openSingles6 + "/entries", Map.of("memberIds", List.of(pB)));
+        assertThat(eOpenB.path("eligibilityStatus").asText()).isEqualTo("CONFIRMED");
+        assertThat(eOpenB.path("divisionLabel").asText()).isEqualTo("6부");
+        assertThat(eOpenB.path("members").get(0).path("openDivision").isNull()).isTrue();
+
+        // OPEN singles ACE~3부: pD has division="-3부", openDivision=null -> fallback "-3부" -> CONFIRMED
+        JsonNode eOpenD = created("/api/v1/competitions/" + openSinglesAce3 + "/entries", Map.of("memberIds", List.of(pD)));
+        assertThat(eOpenD.path("eligibilityStatus").asText()).isEqualTo("CONFIRMED");
+        assertThat(eOpenD.path("divisionLabel").asText()).isEqualTo("-3부");
+
+        // LOCAL singles: pA (관내 7부, 오픈 6부) -> 남자6부(관내)에서는 관내 7부가 적용되어 WARNING & divisionLabel="7부"
+        JsonNode eLocal6A = created("/api/v1/competitions/" + localSingles6 + "/entries", Map.of("memberIds", List.of(pA)));
+        assertThat(eLocal6A.path("eligibilityStatus").asText()).isEqualTo("WARNING");
+        assertThat(eLocal6A.path("eligibilityMessage").asText()).contains("7부");
+        assertThat(eLocal6A.path("divisionLabel").asText()).isEqualTo("7부");
+
+        // LOCAL singles 7부: pA -> 관내 7부 적용되어 CONFIRMED & divisionLabel="7부"
+        JsonNode eLocal7A = created("/api/v1/competitions/" + localSingles7 + "/entries", Map.of("memberIds", List.of(pA)));
+        assertThat(eLocal7A.path("eligibilityStatus").asText()).isEqualTo("CONFIRMED");
+        assertThat(eLocal7A.path("divisionLabel").asText()).isEqualTo("7부");
+
+        // OPEN doubles (합 5~12): pC(오픈 ACE = -1) + pB(오픈 null -> 관내 6부 = 6) => 합 5 -> CONFIRMED, divisionLabel="ACE / 6부"
+        JsonNode eOpenDoubles = created("/api/v1/competitions/" + openDoubles + "/entries", Map.of("memberIds", List.of(pC, pB)));
+        assertThat(eOpenDoubles.path("eligibilityStatus").asText()).isEqualTo("CONFIRMED");
+        assertThat(eOpenDoubles.path("divisionLabel").asText()).isEqualTo("ACE / 6부");
+
+        // GET entries also preserves regionScope-based divisionLabel & members[].openDivision
+        mvc.perform(get("/api/v1/competitions/" + openDoubles + "/entries"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data[0].divisionLabel").value("ACE / 6부"))
+            .andExpect(jsonPath("$.data[0].members[0].division").value("7부"))
+            .andExpect(jsonPath("$.data[0].members[0].openDivision").value("ACE"))
+            .andExpect(jsonPath("$.data[0].members[1].division").value("6부"))
+            .andExpect(jsonPath("$.data[0].members[1].openDivision").value(nullValue()));
+
+        // LOCAL doubles (합 10~15, 개인 5~9부): pA(관내 7부, 오픈 6부) + create partner pE(관내 8부, 오픈 1부)
+        // If openDivision were used (6 + 1 = 7), it would fail 10~15; using LOCAL division (7 + 8 = 15) -> CONFIRMED, divisionLabel="7부 / 8부"!
+        long pE = createMember("선수E", "M", "8부", "1부", "망원클", true, 1989);
+        JsonNode eLocalDoubles = created("/api/v1/competitions/" + localDoubles + "/entries", Map.of("memberIds", List.of(pA, pE)));
+        assertThat(eLocalDoubles.path("eligibilityStatus").asText()).isEqualTo("CONFIRMED");
+        assertThat(eLocalDoubles.path("divisionLabel").asText()).isEqualTo("7부 / 8부");
+
+        // 3) Backup includes openDivision, and legacy backup JSON without openDivision key restores with openDivision=null
+        var backupRes = mvc.perform(get(tp + "/backup").with(admin()))
+            .andExpect(status().isOk())
+            .andReturn();
+        ObjectNode backupData = (ObjectNode) json.readTree(backupRes.getResponse().getContentAsString()).path("data");
+        assertThat(backupData.path("members").get(0).has("openDivision")).isTrue();
+
+        // Simulate legacy backup JSON where openDivision key did not exist at all, and memberId doesn't match existing DB
+        for (JsonNode mNode : backupData.path("members")) {
+            ObjectNode obj = (ObjectNode) mNode;
+            obj.remove("openDivision");
+            obj.put("name", obj.path("name").asText() + "_복원");
+        }
+        var restoreRes = mvc.perform(body(post("/api/v1/tournaments/restore?mode=copy").with(admin()), backupData))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.mode").value("copy"))
+            .andReturn();
+        assertThat(json.readTree(restoreRes.getResponse().getContentAsString()).path("data").path("restoredEntries").asInt())
+            .isGreaterThan(0);
+
+        mvc.perform(get("/api/v1/members?keyword=선수A_복원"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data[0].name").value("선수A_복원"))
+            .andExpect(jsonPath("$.data[0].openDivision").value(nullValue()));
     }
 }
