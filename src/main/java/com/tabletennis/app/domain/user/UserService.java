@@ -21,9 +21,13 @@ public class UserService {
         }
     }
 
+    public UserProfile get(int id) {
+        return mapper.profile(require(id));
+    }
+
     public UserProfile get(int id, Jwt jwt) {
         requireSelfOrAdmin(id, jwt);
-        return mapper.profile(require(id));
+        return get(id);
     }
 
     public ApiResponse<?> list(int page,int size,String sort,String keyword,String club,String gender) {
