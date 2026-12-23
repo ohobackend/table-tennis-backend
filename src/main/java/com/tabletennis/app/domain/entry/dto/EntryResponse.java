@@ -22,6 +22,7 @@ public record EntryResponse(
         String name,
         String gender,
         String division,
+        String openDivision,
         String clubName,
         boolean isLocal
     ) {}

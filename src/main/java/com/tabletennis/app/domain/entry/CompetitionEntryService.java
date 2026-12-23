@@ -5,6 +5,7 @@ import com.tabletennis.app.common.exception.ErrorCode;
 import com.tabletennis.app.common.util.MatchFormat;
 import com.tabletennis.app.domain.competition.Competition;
 import com.tabletennis.app.domain.competition.CompetitionGuard;
+import com.tabletennis.app.domain.competition.CompetitionRepository;
 import com.tabletennis.app.domain.competition.CompetitionService;
 import com.tabletennis.app.domain.criteria.EventCriteria;
 import com.tabletennis.app.domain.criteria.EventCriteriaRepository;
@@ -31,6 +32,7 @@ public class CompetitionEntryService {
     private final CompetitionEntryRepository entryRepository;
     private final CompetitionEntryMemberRepository entryMemberRepository;
     private final MemberRepository memberRepository;
+    private final CompetitionRepository competitionRepository;
     private final CompetitionService competitionService;
     private final CompetitionGuard competitionGuard;
     private final EventCriteriaRepository criteriaRepository;
@@ -56,8 +58,23 @@ public class CompetitionEntryService {
                 entryMembers.computeIfAbsent(link.getEntryId(), k -> new ArrayList<>()).add(m);
             }
         }
+
+        Set<Integer> compIds = entries.stream()
+            .map(CompetitionEntry::getCompetitionId)
+            .filter(Objects::nonNull)
+            .collect(Collectors.toSet());
+        Map<Integer, String> regionScopeByCompId = new HashMap<>();
+        for (Competition comp : competitionRepository.findAllById(compIds)) {
+            EventCriteria crit = findCriteria(comp).orElse(null);
+            regionScopeByCompId.put(comp.getCompetitionId(), resolveRegionScope(comp, crit));
+        }
+
         return entries.stream()
-            .map(e -> buildResponse(e, entryMembers.getOrDefault(e.getEntryId(), List.of())))
+            .map(e -> buildResponse(
+                e,
+                entryMembers.getOrDefault(e.getEntryId(), List.of()),
+                regionScopeByCompId.getOrDefault(e.getCompetitionId(), "LOCAL")
+            ))
             .toList();
     }
 
@@ -68,13 +85,47 @@ public class CompetitionEntryService {
             .collect(Collectors.toMap(EntryResponse::entryId, EntryResponse::displayName));
     }
 
-    private EntryResponse buildResponse(CompetitionEntry entry, List<Member> members) {
+    public static String effectiveDivision(Member m, String regionScope) {
+        if ("OPEN".equalsIgnoreCase(regionScope) && m.getOpenDivision() != null && !m.getOpenDivision().isBlank()) {
+            return m.getOpenDivision().trim();
+        }
+        return m.getDivision();
+    }
+
+    public static Integer divisionNumeric(String division) {
+        if (division == null || division.isBlank()) return null;
+        String d = division.trim();
+        if ("ACE".equalsIgnoreCase(d)) return -1;
+        if ("희망부".equals(d)) return 10;
+        if (d.endsWith("부")) {
+            String numPart = d.substring(0, d.length() - 1).trim();
+            try {
+                return Integer.parseInt(numPart);
+            } catch (NumberFormatException ignored) {
+                return null;
+            }
+        }
+        return null;
+    }
+
+    private String resolveRegionScope(Competition c, EventCriteria criteria) {
+        if (criteria != null && criteria.getRegionScope() != null && !criteria.getRegionScope().isBlank()) {
+            return criteria.getRegionScope();
+        }
+        if (c != null && c.getCompetitionName() != null && c.getCompetitionName().contains("오픈")) {
+            return "OPEN";
+        }
+        return "LOCAL";
+    }
+
+    private EntryResponse buildResponse(CompetitionEntry entry, List<Member> members, String regionScope) {
         List<EntryResponse.EntryMemberItem> memberItems = members.stream()
             .map(m -> new EntryResponse.EntryMemberItem(
                 m.getMemberId(),
                 m.getName(),
                 m.getGender(),
                 m.getDivision(),
+                m.getOpenDivision(),
                 m.getClubName(),
                 Boolean.TRUE.equals(m.getIsLocal())
             ))
@@ -85,7 +136,7 @@ public class CompetitionEntryService {
             .collect(Collectors.joining(" / "));
 
         String divisionLabel = members.stream()
-            .map(Member::getDivision)
+            .map(m -> effectiveDivision(m, regionScope))
             .collect(Collectors.joining(" / "));
 
         List<String> clubs = members.stream()
@@ -147,6 +198,7 @@ public class CompetitionEntryService {
         Competition c = competitionGuard.lock(competitionId);
         EventCriteria criteria = findCriteria(c).orElse(null);
         String eventType = resolveEventType(c, criteria);
+        String regionScope = resolveRegionScope(c, criteria);
 
         int expectedSize = ("DOUBLES".equals(eventType) || "MIXED_DOUBLES".equals(eventType) || c.getMatchFormat() == MatchFormat.DOUBLES) ? 2 : 1;
         List<Long> memberIds = request.memberIds();
@@ -212,7 +264,7 @@ public class CompetitionEntryService {
         }
 
         // 3) 자격 자동 판정
-        EligibilityResult eligibility = evaluateEligibility(criteria, members);
+        EligibilityResult eligibility = evaluateEligibility(criteria, regionScope, members);
 
         int nextEntryNo = ((Number) em.createNativeQuery(
             "select coalesce(max(entry_no), 0) + 1 from competition_entry where competition_id = :cid")
@@ -241,7 +293,7 @@ public class CompetitionEntryService {
         }
         entryMemberRepository.flush();
 
-        return buildResponse(entry, members);
+        return buildResponse(entry, members, regionScope);
     }
 
     @Transactional
@@ -298,7 +350,7 @@ public class CompetitionEntryService {
 
     private record EligibilityResult(String status, String message) {}
 
-    private EligibilityResult evaluateEligibility(EventCriteria criteria, List<Member> members) {
+    private EligibilityResult evaluateEligibility(EventCriteria criteria, String regionScope, List<Member> members) {
         if (criteria == null) {
             return new EligibilityResult("CONFIRMED", null);
         }
@@ -342,21 +394,22 @@ public class CompetitionEntryService {
             }
         }
 
-        // 4. Division / division-sum check
+        // 4. Division / division-sum check (using regionScope-based effective division)
         if (criteria.getHandicapSumMin() != null && criteria.getHandicapSumMax() != null) {
             Integer allowedIndMin = individualMinForCriteria(criteria);
             Integer allowedIndMax = individualMaxForCriteria(criteria);
             List<Integer> nums = new ArrayList<>();
             boolean invalidDiv = false;
             for (Member m : members) {
-                Integer d = divisionNumeric(m.getDivision());
+                String effDiv = effectiveDivision(m, regionScope);
+                Integer d = divisionNumeric(effDiv);
                 if (d == null) {
-                    warnings.add("부수합 산정 불가 부수(" + m.getName() + ": " + m.getDivision() + ")");
+                    warnings.add("부수합 산정 불가 부수(" + m.getName() + ": " + effDiv + ")");
                     invalidDiv = true;
                 } else {
                     nums.add(d);
                     if (allowedIndMin != null && allowedIndMax != null && (d < allowedIndMin || d > allowedIndMax)) {
-                        warnings.add("개인 부수 범위 불일치(" + m.getName() + ": " + m.getDivision() + ")");
+                        warnings.add("개인 부수 범위 불일치(" + m.getName() + ": " + effDiv + ")");
                     }
                 }
             }
@@ -369,8 +422,9 @@ public class CompetitionEntryService {
             }
         } else {
             for (Member m : members) {
-                if (!matchesIndividualDivisionRange(criteria.getDivisionRange(), m.getDivision())) {
-                    warnings.add("부수 기준 불일치(" + m.getName() + ": " + m.getDivision()
+                String effDiv = effectiveDivision(m, regionScope);
+                if (!matchesIndividualDivisionRange(criteria.getDivisionRange(), effDiv, m)) {
+                    warnings.add("부수 기준 불일치(" + m.getName() + ": " + effDiv
                         + ", 기준: " + criteria.getDivisionRange() + ")");
                 }
             }
@@ -380,16 +434,6 @@ public class CompetitionEntryService {
             return new EligibilityResult("CONFIRMED", null);
         }
         return new EligibilityResult("WARNING", String.join("; ", warnings));
-    }
-
-    private Integer divisionNumeric(String division) {
-        if (division == null) return null;
-        String d = division.trim();
-        if ("ACE".equalsIgnoreCase(d)) return -1;
-        if (d.endsWith("부") && d.length() == 2 && Character.isDigit(d.charAt(0))) {
-            return d.charAt(0) - '0';
-        }
-        return null;
     }
 
     private Integer individualMinForCriteria(EventCriteria criteria) {
@@ -408,16 +452,16 @@ public class CompetitionEntryService {
         return null;
     }
 
-    private boolean matchesIndividualDivisionRange(String range, String memberDivision) {
+    private boolean matchesIndividualDivisionRange(String range, String effectiveDivision, Member member) {
         if (range == null || range.isBlank()) return true;
         String r = range.trim();
         if ("희망부".equals(r)) {
-            return "희망부".equals(memberDivision);
+            return "희망부".equals(effectiveDivision) || Boolean.TRUE.equals(member.getIsHopeEligible());
         }
-        Integer num = divisionNumeric(memberDivision);
+        Integer num = divisionNumeric(effectiveDivision);
         if (num == null) return false;
         return switch (r) {
-            case "ACE ~ 3부" -> num >= -1 && num <= 3;
+            case "ACE ~ 3부" -> num >= -3 && num <= 3;
             case "1부 ~ 3부" -> num >= 1 && num <= 3;
             case "4부 ~ 5부" -> num >= 4 && num <= 5;
             case "6부" -> num == 6;
