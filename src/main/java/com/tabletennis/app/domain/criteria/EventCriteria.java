@@ -28,7 +28,7 @@ public class EventCriteria {
     @Column(name = "region_scope", length = 20, nullable = false)
     private String regionScope;
 
-    @Column(name = "division_range", length = 50, nullable = false)
+    @Column(name = "division_range", length = 100, nullable = false)
     private String divisionRange;
 
     @Column(name = "handicap_sum_min")
@@ -40,7 +40,7 @@ public class EventCriteria {
     @Column(name = "max_handicap")
     private Integer maxHandicap;
 
-    @Column(name = "description", length = 300, nullable = false)
+    @Column(name = "description", length = 500)
     private String description;
 
     @Column(name = "display_order", nullable = false)
