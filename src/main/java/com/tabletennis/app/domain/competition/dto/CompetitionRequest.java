@@ -1,7 +1,15 @@
 package com.tabletennis.app.domain.competition.dto;
 import jakarta.validation.constraints.*;
 import com.tabletennis.app.common.util.*;
-public record CompetitionRequest(@NotBlank @Size(max=50) String competitionName,
-    @NotNull CompetitionType competitionType,@NotNull MatchFormat matchFormat,@NotNull @Positive Integer competitionOrder,
-    @NotNull @Pattern(regexp="Y|N") String hasGroups,@Positive Integer playersPerGroup,
-    @Size(max=200) String description,@NotNull Status status) {}
+public record CompetitionRequest(
+    @Positive Integer criteriaId,
+    @Size(max=100) String competitionName,
+    @Pattern(regexp="SINGLES|DOUBLES|MIXED_DOUBLES|TEAM") String eventType,
+    CompetitionType competitionType,
+    MatchFormat matchFormat,
+    @Positive Integer competitionOrder,
+    @Pattern(regexp="Y|N") String hasGroups,
+    @Positive Integer playersPerGroup,
+    @Size(max=300) String description,
+    Status status
+) {}
