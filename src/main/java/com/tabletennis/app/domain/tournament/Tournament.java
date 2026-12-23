@@ -23,6 +23,10 @@ public class Tournament {
     private TournamentId id;
     @Column(name = "tournament_name", length = 100, nullable = false)
     private String tournamentName;
+    @Column(name = "region", length = 50)
+    private String region;
+    @Column(name = "host_name", length = 50)
+    private String hostName;
     @Column(name = "location", length = 100)
     private String location;
     @Column(name = "organizer_id")

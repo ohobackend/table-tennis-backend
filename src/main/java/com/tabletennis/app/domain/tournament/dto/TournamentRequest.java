@@ -8,6 +8,8 @@ import java.time.LocalDate;
 public record TournamentRequest(
     @NotNull @Min(1900) @Max(9999) Integer tournamentYear,
     @NotBlank @Size(max = 100) String tournamentName,
+    @Size(max = 50) String region,
+    @Size(max = 50) String hostName,
     @Size(max = 100) String location,
     @Positive Integer organizerId,
     @NotNull LocalDate startDate,
@@ -22,6 +24,6 @@ public record TournamentRequest(
     @Pattern(regexp = "[YN]") String isClosed,
     @Min(1) Integer courtCount,
     Boolean allowPublicResults,
-    @Pattern(regexp = "ROUND_ROBIN|GROUP_STAGE|SINGLE_ELIMINATION") String defaultCompetitionType,
+    @Pattern(regexp = "ROUND_ROBIN|GROUP_STAGE|SINGLE_ELIMINATION|DOUBLE_ELIMINATION") String defaultCompetitionType,
     Status status
 ) {}

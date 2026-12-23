@@ -41,6 +41,12 @@ public class TournamentController {
         return ApiResponse.ok(service.get(year, id));
     }
 
+    @Operation(summary = "대시보드 대회 운영 요약 조회")
+    @GetMapping("/{year}/{id}/summary")
+    public ApiResponse<TournamentSummaryResponse> summary(@PathVariable int year, @PathVariable int id) {
+        return ApiResponse.ok(service.summary(year, id));
+    }
+
     @Operation(summary = "대회 생성")
     @PostMapping
     @PreAuthorize("hasRole('ADMIN')")

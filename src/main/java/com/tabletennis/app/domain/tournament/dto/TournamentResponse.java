@@ -1,5 +1,6 @@
 package com.tabletennis.app.domain.tournament.dto;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.tabletennis.app.common.util.Status;
 import java.math.BigDecimal;
 import java.time.LocalDate;
@@ -9,6 +10,8 @@ public record TournamentResponse(
     Integer tournamentYear,
     Integer tournamentId,
     String tournamentName,
+    @JsonInclude(JsonInclude.Include.ALWAYS) String region,
+    @JsonInclude(JsonInclude.Include.ALWAYS) String hostName,
     String location,
     Integer organizerId,
     LocalDate startDate,
@@ -28,6 +31,8 @@ public record TournamentResponse(
     String defaultCompetitionType,
     Status status,
     Long currentParticipants,
+    int competitionCount,
     Long totalMatches,
-    Long completedMatches
+    Long completedMatches,
+    double progressRate
 ) {}

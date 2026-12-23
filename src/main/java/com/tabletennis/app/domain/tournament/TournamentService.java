@@ -32,12 +32,26 @@ public class TournamentService {
             .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND));
     }
 
+    private static double roundOneDecimal(long completed, long total) {
+        return total <= 0 ? 0.0 : Math.round((completed * 1000.0) / total) / 10.0;
+    }
+
     public TournamentResponse toResponse(Tournament t) {
         int year = t.getId().getTournamentYear();
         int tid = t.getId().getTournamentId();
-        long currentParticipants = ((Number) em.createNativeQuery(
+        long legacyParticipants = ((Number) em.createNativeQuery(
             "select count(*) from tournament_participant where tournament_year=:y and tournament_id=:id and status='ACTIVE'")
             .setParameter("y", year).setParameter("id", tid).getSingleResult()).longValue();
+        long entryParticipants = ((Number) em.createNativeQuery("""
+            select count(ce.entry_id)
+            from competition_entry ce
+            join competition c on c.competition_id = ce.competition_id
+            where c.tournament_year=:y and c.tournament_id=:id
+            """).setParameter("y", year).setParameter("id", tid).getSingleResult()).longValue();
+        long currentParticipants = legacyParticipants > 0 ? legacyParticipants : entryParticipants;
+        int competitionCount = ((Number) em.createNativeQuery(
+            "select count(*) from competition where tournament_year=:y and tournament_id=:id")
+            .setParameter("y", year).setParameter("id", tid).getSingleResult()).intValue();
         Object[] matchStats = (Object[]) em.createNativeQuery("""
             select count(m.match_id),
                    coalesce(sum(case when m.status in ('COMPLETED','WALKOVER') then 1 else 0 end), 0)
@@ -47,7 +61,83 @@ public class TournamentService {
             """).setParameter("y", year).setParameter("id", tid).getSingleResult();
         long totalMatches = ((Number) matchStats[0]).longValue();
         long completedMatches = ((Number) matchStats[1]).longValue();
-        return mapper.response(t, currentParticipants, totalMatches, completedMatches);
+        double progressRate = roundOneDecimal(completedMatches, totalMatches);
+        return mapper.response(t, currentParticipants, competitionCount, totalMatches, completedMatches, progressRate);
+    }
+
+    public TournamentSummaryResponse summary(int year, int id) {
+        Tournament t = require(year, id);
+        long memberCount = ((Number) em.createNativeQuery("select count(*) from member").getSingleResult()).longValue();
+        @SuppressWarnings("unchecked")
+        List<Object[]> rows = em.createNativeQuery("""
+            select c.competition_id,
+                   c.competition_name,
+                   coalesce(c.event_type, c.match_format, 'SINGLES') as event_type,
+                   c.status,
+                   (select count(*) from competition_entry ce where ce.competition_id = c.competition_id) as entry_cnt,
+                   (select count(*) from "match" m where m.competition_id = c.competition_id) as total_matches,
+                   (select count(*) from "match" m where m.competition_id = c.competition_id and m.status in ('COMPLETED','WALKOVER')) as completed_matches,
+                   (select count(*) from "group" g where g.competition_id = c.competition_id) as group_cnt
+            from competition c
+            where c.tournament_year = :y and c.tournament_id = :id
+            order by coalesce(c.competition_order, 999999), c.competition_id
+            """).setParameter("y", year).setParameter("id", id).getResultList();
+
+        long totalEntries = 0;
+        long totalMatches = 0;
+        long completedMatches = 0;
+        int drawsGenerated = 0;
+        List<TournamentSummaryResponse.CompetitionSummaryItem> compItems = new java.util.ArrayList<>(rows.size());
+        for (Object[] row : rows) {
+            int cid = ((Number) row[0]).intValue();
+            String cname = (String) row[1];
+            String eventType = (String) row[2];
+            Status compStatus = row[3] != null ? Status.valueOf((String) row[3]) : Status.SCHEDULED;
+            long entryCnt = ((Number) row[4]).longValue();
+            long compTotalMatches = ((Number) row[5]).longValue();
+            long compCompletedMatches = ((Number) row[6]).longValue();
+            long groupCnt = ((Number) row[7]).longValue();
+
+            totalEntries += entryCnt;
+            totalMatches += compTotalMatches;
+            completedMatches += compCompletedMatches;
+            if (compTotalMatches > 0 || groupCnt > 0) {
+                drawsGenerated++;
+            }
+            compItems.add(new TournamentSummaryResponse.CompetitionSummaryItem(
+                cid,
+                cname,
+                eventType,
+                entryCnt,
+                compTotalMatches,
+                compCompletedMatches,
+                roundOneDecimal(compCompletedMatches, compTotalMatches),
+                compStatus
+            ));
+        }
+
+        return new TournamentSummaryResponse(
+            year,
+            id,
+            t.getTournamentName(),
+            t.getStartDate(),
+            t.getRegion(),
+            t.getHostName(),
+            t.getLocation(),
+            memberCount,
+            totalEntries,
+            rows.size(),
+            totalMatches,
+            completedMatches,
+            roundOneDecimal(completedMatches, totalMatches),
+            compItems,
+            new TournamentSummaryResponse.PipelineSummary(
+                memberCount,
+                totalEntries,
+                drawsGenerated,
+                completedMatches
+            )
+        );
     }
 
     public TournamentResponse get(int year, int id) {
@@ -56,7 +146,7 @@ public class TournamentService {
 
     public ApiResponse<List<TournamentResponse>> list(int page, int size, String sort, String keyword,
                                                       Status status, LocalDate fromDate, LocalDate toDate) {
-        Specification<Tournament> spec = Queries.search(keyword, "tournamentName", "location");
+        Specification<Tournament> spec = Queries.search(keyword, "tournamentName", "location", "region", "hostName");
         if (status != null) {
             spec = spec.and(Queries.eq("status", status));
         }
@@ -119,6 +209,8 @@ public class TournamentService {
             ? baseName + suffix
             : baseName.substring(0, 100 - suffix.length()) + suffix;
         copy.setTournamentName(newName);
+        copy.setRegion(src.getRegion());
+        copy.setHostName(src.getHostName());
         copy.setLocation(src.getLocation());
         copy.setOrganizerId(src.getOrganizerId());
         copy.setStartDate(src.getStartDate());

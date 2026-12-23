@@ -15,5 +15,12 @@ public interface TournamentMapper {
 
     @Mapping(target = "tournamentYear", source = "entity.id.tournamentYear")
     @Mapping(target = "tournamentId", source = "entity.id.tournamentId")
-    TournamentResponse response(Tournament entity, Long currentParticipants, Long totalMatches, Long completedMatches);
+    TournamentResponse response(
+        Tournament entity,
+        Long currentParticipants,
+        int competitionCount,
+        Long totalMatches,
+        Long completedMatches,
+        double progressRate
+    );
 }
