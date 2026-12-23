@@ -551,7 +551,10 @@ class AgotExtensionIntegrationTest extends ApiIntegrationTest {
             .andExpect(jsonPath("$.paths['/api/v1/members/bulk']").exists())
             .andExpect(jsonPath("$.paths['/api/v1/members/{memberId}']").exists())
             .andExpect(jsonPath("$.paths['/api/v1/event-criteria']").exists())
+            .andExpect(jsonPath("$.paths['/api/v1/event-criteria'].post").exists())
             .andExpect(jsonPath("$.paths['/api/v1/event-criteria/{criteriaId}']").exists())
+            .andExpect(jsonPath("$.paths['/api/v1/event-criteria/{criteriaId}'].put").exists())
+            .andExpect(jsonPath("$.paths['/api/v1/event-criteria/{criteriaId}'].delete").exists())
             .andExpect(jsonPath("$.paths['/api/v1/competitions/{competitionId}/entries']").exists())
             .andExpect(jsonPath("$.paths['/api/v1/competitions/{competitionId}/entries/{entryId}']").exists())
             .andExpect(jsonPath("$.paths['/api/v1/competitions/{competitionId}/draw']").exists())
@@ -563,6 +566,7 @@ class AgotExtensionIntegrationTest extends ApiIntegrationTest {
             .andExpect(jsonPath("$.components.schemas.MemberResponse").exists())
             .andExpect(jsonPath("$.components.schemas.MemberBulkRequest").exists())
             .andExpect(jsonPath("$.components.schemas.MemberBulkResponse").exists())
+            .andExpect(jsonPath("$.components.schemas.EventCriteriaRequest").exists())
             .andExpect(jsonPath("$.components.schemas.EventCriteriaResponse").exists())
             .andExpect(jsonPath("$.components.schemas.TournamentSummaryResponse").exists())
             .andExpect(jsonPath("$.components.schemas.EntryResponse").exists())
@@ -629,6 +633,20 @@ class AgotExtensionIntegrationTest extends ApiIntegrationTest {
         assertThat(bulkResSchema.path("properties").has("failedCount")).isTrue();
         assertThat(bulkResSchema.path("properties").has("created")).isTrue();
         assertThat(bulkResSchema.path("properties").has("errors")).isTrue();
+
+        JsonNode criteriaReqSchema = schemas.path("EventCriteriaRequest");
+        assertThat(criteriaReqSchema.path("properties").path("category").path("pattern").asText())
+            .isEqualTo("^(SINGLES|DOUBLES|MIXED_DOUBLES|TEAM)$");
+        assertThat(criteriaReqSchema.path("properties").path("regionScope").path("pattern").asText())
+            .isEqualTo("^(OPEN|LOCAL)$");
+        assertThat(criteriaReqSchema.path("properties").path("gender").path("pattern").asText())
+            .isEqualTo("^(M|F|MIXED|ANY)$");
+        assertThat(criteriaReqSchema.path("properties").has("divisionRange")).isTrue();
+        assertThat(criteriaReqSchema.path("properties").has("handicapSumMin")).isTrue();
+        assertThat(criteriaReqSchema.path("properties").has("handicapSumMax")).isTrue();
+        assertThat(criteriaReqSchema.path("properties").has("maxHandicap")).isTrue();
+        assertThat(criteriaReqSchema.path("properties").has("description")).isTrue();
+        assertThat(criteriaReqSchema.path("properties").has("displayOrder")).isTrue();
     }
 
     @Test
@@ -933,5 +951,164 @@ class AgotExtensionIntegrationTest extends ApiIntegrationTest {
             .andExpect(jsonPath("$.data.failedCount").value(1))
             .andExpect(jsonPath("$.data.errors[0].index").value(0))
             .andExpect(jsonPath("$.data.errors[0].name").value("신규최"));
+    }
+
+    @Test
+    void eventCriteriaCrudTeamCategoryPermissionsOrderingAndDeleteInUseConflict() throws Exception {
+        var normalUser = user("CriteriaNonAdmin");
+
+        Map<String, Object> validTeamReq = new LinkedHashMap<>();
+        validTeamReq.put("category", "TEAM");
+        validTeamReq.put("name", "남자 단체전(오픈)");
+        validTeamReq.put("gender", null); // omitted/null -> defaults to ANY
+        validTeamReq.put("regionScope", "OPEN");
+        validTeamReq.put("divisionRange", "부수합 15 이하");
+        validTeamReq.put("handicapSumMin", null);
+        validTeamReq.put("handicapSumMax", 15);
+        validTeamReq.put("maxHandicap", 3);
+        validTeamReq.put("description", "3인 단체전 오픈 종목 기준");
+        // displayOrder omitted -> auto max(25) + 1 = 26
+
+        // 1) Auth checks: unauthenticated -> 401, non-ADMIN USER -> 403 for POST/PUT/DELETE
+        mvc.perform(body(post("/api/v1/event-criteria"), validTeamReq))
+            .andExpect(status().isUnauthorized());
+        mvc.perform(body(post("/api/v1/event-criteria").with(member(normalUser.getUserId())), validTeamReq))
+            .andExpect(status().isForbidden());
+        mvc.perform(body(put("/api/v1/event-criteria/1").with(member(normalUser.getUserId())), validTeamReq))
+            .andExpect(status().isForbidden());
+        mvc.perform(delete("/api/v1/event-criteria/1").with(member(normalUser.getUserId())))
+            .andExpect(status().isForbidden());
+
+        // 2) Validation failures -> 400 Bad Request
+        // 2a) handicapSumMin > handicapSumMax
+        mvc.perform(body(post("/api/v1/event-criteria").with(admin()), Map.of(
+            "category", "TEAM",
+            "name", "잘못된 부수합 단체전",
+            "regionScope", "OPEN",
+            "divisionRange", "15 ~ 10",
+            "handicapSumMin", 15,
+            "handicapSumMax", 10
+        ))).andExpect(status().isBadRequest());
+
+        // 2b) Invalid category / regionScope / gender
+        mvc.perform(body(post("/api/v1/event-criteria").with(admin()), Map.of(
+            "category", "QUAD",
+            "name", "잘못된유형",
+            "regionScope", "OPEN",
+            "divisionRange", "1~3부"
+        ))).andExpect(status().isBadRequest());
+
+        mvc.perform(body(post("/api/v1/event-criteria").with(admin()), Map.of(
+            "category", "TEAM",
+            "name", "잘못된지역",
+            "regionScope", "NATIONAL",
+            "divisionRange", "1~3부"
+        ))).andExpect(status().isBadRequest());
+
+        mvc.perform(body(post("/api/v1/event-criteria").with(admin()), Map.of(
+            "category", "TEAM",
+            "name", "잘못된성별",
+            "gender", "X",
+            "regionScope", "OPEN",
+            "divisionRange", "1~3부"
+        ))).andExpect(status().isBadRequest());
+
+        validTeamReq.put("gender", "");
+        mvc.perform(body(post("/api/v1/event-criteria").with(admin()), validTeamReq))
+            .andExpect(status().isBadRequest());
+        validTeamReq.remove("gender");
+
+        // 3) Create TEAM criteria (201 Created, categoryLabel="단체전", default gender="ANY", auto displayOrder=26)
+        JsonNode created1 = created("/api/v1/event-criteria", validTeamReq);
+        int teamId1 = created1.path("criteriaId").asInt();
+        assertThat(created1.path("category").asText()).isEqualTo("TEAM");
+        assertThat(created1.path("categoryLabel").asText()).isEqualTo("단체전");
+        assertThat(created1.path("gender").asText()).isEqualTo("ANY");
+        assertThat(created1.path("displayOrder").asInt()).isEqualTo(26);
+
+        // Create second TEAM criteria with explicit displayOrder=10 -> should sort BEFORE displayOrder=26
+        JsonNode created2 = created("/api/v1/event-criteria", Map.of(
+            "category", "TEAM",
+            "name", "관내 클럽 단체전",
+            "gender", "MIXED",
+            "regionScope", "LOCAL",
+            "divisionRange", "부수합 20 이하",
+            "handicapSumMax", 20,
+            "maxHandicap", 4,
+            "displayOrder", 10
+        ));
+        int teamId2 = created2.path("criteriaId").asInt();
+        assertThat(created2.path("categoryLabel").asText()).isEqualTo("단체전");
+        assertThat(created2.path("displayOrder").asInt()).isEqualTo(10);
+
+        // GET /api/v1/event-criteria?category=TEAM returns both sorted by displayOrder asc (10 -> 26)
+        mvc.perform(get("/api/v1/event-criteria?category=TEAM"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.length()").value(2))
+            .andExpect(jsonPath("$.data[0].criteriaId").value(teamId2))
+            .andExpect(jsonPath("$.data[0].displayOrder").value(10))
+            .andExpect(jsonPath("$.data[1].criteriaId").value(teamId1))
+            .andExpect(jsonPath("$.data[1].displayOrder").value(26));
+
+        mvc.perform(body(put("/api/v1/event-criteria/" + teamId1).with(admin()), validTeamReq))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.displayOrder").value(27));
+
+        // 4) PUT update criteria & verify displayOrder / fields reflection
+        mvc.perform(body(put("/api/v1/event-criteria/" + teamId1).with(admin()), Map.of(
+            "category", "TEAM",
+            "name", "남자 3인 단체전(오픈)",
+            "gender", "M",
+            "regionScope", "OPEN",
+            "divisionRange", "부수합 15 이하",
+            "handicapSumMax", 15,
+            "maxHandicap", 3,
+            "description", "수정된 3인 단체전 기준",
+            "displayOrder", 5
+        ))).andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.name").value("남자 3인 단체전(오픈)"))
+            .andExpect(jsonPath("$.data.gender").value("M"))
+            .andExpect(jsonPath("$.data.categoryLabel").value("단체전"))
+            .andExpect(jsonPath("$.data.displayOrder").value(5));
+
+        // Verify order flipped after displayOrder updated to 5 (5 -> 10)
+        mvc.perform(get("/api/v1/event-criteria?category=TEAM"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data[0].criteriaId").value(teamId1))
+            .andExpect(jsonPath("$.data[1].criteriaId").value(teamId2));
+
+        // 5) Create Competition linked to TEAM criteriaId -> eventType="TEAM", matchFormat="TEAM"
+        var t = created("/api/v1/tournaments", Map.of(
+            "tournamentYear", 2026,
+            "tournamentName", "단체전 기준 연동 대회",
+            "region", "마포구",
+            "hostName", "AGOT",
+            "startDate", "2026-12-23",
+            "endDate", "2026-12-23"
+        ));
+        JsonNode teamComp = created(tournamentPath(t) + "/competitions", Map.of("criteriaId", teamId1));
+        int teamCompId = teamComp.path("competitionId").asInt();
+        assertThat(teamComp.path("competitionName").asText()).isEqualTo("남자 3인 단체전(오픈)");
+        assertThat(teamComp.path("eventType").asText()).isEqualTo("TEAM");
+        assertThat(teamComp.path("matchFormat").asText()).isEqualTo("TEAM");
+
+        // Register a 3-player team entry into the TEAM competition and verify handicapSumMax=15 check (4+5+6=15 -> CONFIRMED)
+        long tm1 = createMember("단체김", "M", "4부", "4부", "AGOT", true, 1985);
+        long tm2 = createMember("단체이", "M", "5부", "5부", "AGOT", true, 1986);
+        long tm3 = createMember("단체박", "M", "6부", "6부", "AGOT", true, 1987);
+        JsonNode teamEntry = created("/api/v1/competitions/" + teamCompId + "/entries", Map.of("memberIds", List.of(tm1, tm2, tm3)));
+        assertThat(teamEntry.path("eligibilityStatus").asText()).isEqualTo("CONFIRMED");
+        assertThat(teamEntry.path("displayName").asText()).isEqualTo("단체김 / 단체이 / 단체박");
+
+        // 6) DELETE referenced criteria -> 409 Conflict ("사용 중인 종목 기준은 삭제할 수 없습니다.")
+        mvc.perform(delete("/api/v1/event-criteria/" + teamId1).with(admin()))
+            .andExpect(status().isConflict())
+            .andExpect(jsonPath("$.error.message").value("사용 중인 종목 기준은 삭제할 수 없습니다."));
+
+        // 7) DELETE unreferenced criteria -> 200 OK & subsequent GET -> 404 Not Found
+        mvc.perform(delete("/api/v1/event-criteria/" + teamId2).with(admin()))
+            .andExpect(status().isOk());
+        mvc.perform(get("/api/v1/event-criteria/" + teamId2))
+            .andExpect(status().isNotFound());
     }
 }
