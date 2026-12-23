@@ -4,10 +4,14 @@ import com.tabletennis.app.common.exception.ApiException;
 import com.tabletennis.app.common.exception.ErrorCode;
 import com.tabletennis.app.common.response.ApiResponse;
 import com.tabletennis.app.common.util.Queries;
+import com.tabletennis.app.domain.member.dto.MemberBulkRequest;
+import com.tabletennis.app.domain.member.dto.MemberBulkResponse;
 import com.tabletennis.app.domain.member.dto.MemberRequest;
 import com.tabletennis.app.domain.member.dto.MemberResponse;
 import com.tabletennis.app.domain.user.UserRepository;
 import jakarta.persistence.EntityManager;
+import jakarta.validation.ConstraintViolation;
+import jakarta.validation.Validator;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
@@ -15,7 +19,11 @@ import org.springframework.transaction.annotation.Transactional;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.time.ZoneId;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 
 @Service
@@ -30,6 +38,7 @@ public class MemberService {
     private final MemberRepository repository;
     private final UserRepository userRepository;
     private final EntityManager em;
+    private final Validator validator;
 
     public Member require(long memberId) {
         return repository.findById(memberId)
@@ -114,6 +123,116 @@ public class MemberService {
         apply(r, m);
         m.setUpdatedAt(OffsetDateTime.now(SEOUL));
         return MemberResponse.from(repository.saveAndFlush(m));
+    }
+
+    private record MemberDupKey(String name, String clubName) {
+        static MemberDupKey of(String name, String clubName) {
+            String n = name == null ? "" : name.trim().toLowerCase(Locale.ROOT);
+            String c = (clubName == null || clubName.isBlank()) ? "" : clubName.trim().toLowerCase(Locale.ROOT);
+            return new MemberDupKey(n, c);
+        }
+    }
+
+    private static int fieldOrder(String path) {
+        return switch (path) {
+            case "name" -> 1;
+            case "gender" -> 2;
+            case "division" -> 3;
+            case "openDivision" -> 4;
+            case "clubName" -> 5;
+            case "birthYear" -> 6;
+            case "notes" -> 7;
+            case "userId" -> 8;
+            default -> 99;
+        };
+    }
+
+    private String validateBulkRow(MemberRequest item, int currentYear) {
+        Set<ConstraintViolation<MemberRequest>> violations = validator.validate(item);
+        List<String> messages = new ArrayList<>();
+        if (!violations.isEmpty()) {
+            violations.stream()
+                .sorted(Comparator.comparingInt((ConstraintViolation<MemberRequest> v) -> fieldOrder(v.getPropertyPath().toString()))
+                    .thenComparing(ConstraintViolation::getMessage))
+                .map(ConstraintViolation::getMessage)
+                .distinct()
+                .forEach(messages::add);
+        }
+        if (item.birthYear() != null && (item.birthYear() < 1900 || item.birthYear() > currentYear)) {
+            messages.add("출생연도는 1900년부터 " + currentYear + "년 사이여야 합니다.");
+        }
+        if (item.userId() != null && item.userId() > 0 && !userRepository.existsById(item.userId())) {
+            messages.add("존재하지 않는 사용자 계정(userId)입니다.");
+        }
+        return messages.isEmpty() ? null : String.join("; ", messages);
+    }
+
+    @Transactional
+    public MemberBulkResponse bulkCreate(MemberBulkRequest request) {
+        List<MemberRequest> items = request.members();
+        String duplicatePolicy = request.resolvedOnDuplicate();
+        int currentYear = LocalDate.now(SEOUL).getYear();
+        OffsetDateTime now = OffsetDateTime.now(SEOUL);
+
+        Set<MemberDupKey> existingKeys = new HashSet<>();
+        if (!"ALLOW".equals(duplicatePolicy)) {
+            @SuppressWarnings("unchecked")
+            List<Object[]> rows = em.createNativeQuery("select name, club_name from member").getResultList();
+            for (Object[] row : rows) {
+                existingKeys.add(MemberDupKey.of((String) row[0], (String) row[1]));
+            }
+        }
+
+        List<MemberResponse> created = new ArrayList<>();
+        List<MemberBulkResponse.MemberBulkError> errors = new ArrayList<>();
+        int skippedCount = 0;
+
+        for (int i = 0; i < items.size(); i++) {
+            MemberRequest item = items.get(i);
+            if (item == null) {
+                errors.add(new MemberBulkResponse.MemberBulkError(i, null, "선수 데이터가 비어 있습니다."));
+                continue;
+            }
+            String displayName = item.name() != null ? item.name().trim() : null;
+            String validationError = validateBulkRow(item, currentYear);
+            if (validationError != null) {
+                errors.add(new MemberBulkResponse.MemberBulkError(i, displayName, validationError));
+                continue;
+            }
+
+            MemberDupKey key = MemberDupKey.of(item.name(), item.clubName());
+            if (!"ALLOW".equals(duplicatePolicy) && existingKeys.contains(key)) {
+                if ("SKIP".equals(duplicatePolicy)) {
+                    skippedCount++;
+                    continue;
+                } else {
+                    errors.add(new MemberBulkResponse.MemberBulkError(
+                        i, displayName, "동일한 이름과 소속 클럽의 선수가 이미 존재합니다."
+                    ));
+                    continue;
+                }
+            }
+
+            Member m = new Member();
+            apply(item, m);
+            m.setCreatedAt(now);
+            m.setUpdatedAt(now);
+            created.add(MemberResponse.from(repository.save(m)));
+            if (!"ALLOW".equals(duplicatePolicy)) {
+                existingKeys.add(key);
+            }
+        }
+
+        repository.flush();
+
+        return new MemberBulkResponse(
+            items.size(),
+            created.size(),
+            skippedCount,
+            errors.size(),
+            created,
+            errors
+        );
     }
 
     @Transactional

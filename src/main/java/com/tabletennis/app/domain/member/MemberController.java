@@ -1,6 +1,8 @@
 package com.tabletennis.app.domain.member;
 
 import com.tabletennis.app.common.response.ApiResponse;
+import com.tabletennis.app.domain.member.dto.MemberBulkRequest;
+import com.tabletennis.app.domain.member.dto.MemberBulkResponse;
 import com.tabletennis.app.domain.member.dto.MemberRequest;
 import com.tabletennis.app.domain.member.dto.MemberResponse;
 import io.swagger.v3.oas.annotations.Operation;
@@ -46,6 +48,13 @@ public class MemberController {
     @ResponseStatus(HttpStatus.CREATED)
     public ApiResponse<MemberResponse> create(@Valid @RequestBody MemberRequest request) {
         return ApiResponse.ok(service.create(request));
+    }
+
+    @Operation(summary = "회원 일괄 등록 (최대 500건, 부분 성공 및 중복 정책 SKIP|ALLOW|FAIL 지원)")
+    @PostMapping("/bulk")
+    @PreAuthorize("hasRole('ADMIN')")
+    public ApiResponse<MemberBulkResponse> bulkCreate(@Valid @RequestBody MemberBulkRequest request) {
+        return ApiResponse.ok(service.bulkCreate(request));
     }
 
     @Operation(summary = "회원 정보 수정")
