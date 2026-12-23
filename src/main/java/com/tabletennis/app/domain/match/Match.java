@@ -59,6 +59,20 @@ public class Match {
     private OffsetDateTime startedAt;
     @Column(name = "ended_at")
     private OffsetDateTime endedAt;
+    @Column(name = "match_code", length = 20)
+    private String matchCode;
+    @Column(name = "stage", length = 20)
+    private String stage;
+    @Column(name = "round_label", length = 50)
+    private String roundLabel;
+    @Column(name = "rotation")
+    private Integer rotation;
+    @Column(name = "best_of")
+    private Integer bestOf;
+    @Column(name = "side_a_entry_id")
+    private Long sideAEntryId;
+    @Column(name = "side_b_entry_id")
+    private Long sideBEntryId;
     @Version
     private Long version;
     @com.fasterxml.jackson.annotation.JsonIgnore
