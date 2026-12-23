@@ -12,22 +12,36 @@ import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 import java.util.List;
 
-@Tag(name = "Match", description = "경기 관리, 순서 조정, 일정/탁 배정 및 상태 전이 API")
+@Tag(name = "Match", description = "경기 관리, 순서 조정, 일정/탁 배정, 결과 입력 및 상태 전이 API")
 @RestController
 @RequestMapping("/api/v1")
 @RequiredArgsConstructor
 public class MatchController {
     private final MatchService service;
+    private final MatchResultService resultService;
 
-    @Operation(summary = "경기 단계별 경기 목록 조회")
+    @Operation(summary = "경기 단계별 경기 목록 조회 (stage, groupId, status 필터 지원)")
     @GetMapping("/competitions/{competitionId}/matches")
     public ApiResponse<List<MatchResponse>> list(
         @PathVariable int competitionId,
+        @RequestParam(required = false) com.tabletennis.app.common.util.Status status,
+        @RequestParam(required = false) String stage,
+        @RequestParam(required = false) Integer groupId,
         @RequestParam(defaultValue = "1") int page,
         @RequestParam(defaultValue = "20") int size,
-        @RequestParam(defaultValue = "reg_date,desc") String sort
+        @RequestParam(defaultValue = "matchOrder,asc") String sort
     ) {
-        return service.list(competitionId, page, size, sort);
+        return service.list(competitionId, stage, groupId, status, page, size, sort);
+    }
+
+    @Operation(summary = "경기 결과 통합 저장/수정 (세트 승수 필수 + 세트별 점수 선택, 본선 자동 진출 반영)")
+    @PutMapping("/matches/{matchId}/result")
+    @PreAuthorize("hasRole('ADMIN')")
+    public ApiResponse<MatchResponse> saveResult(
+        @PathVariable int matchId,
+        @Valid @RequestBody MatchResultRequest request
+    ) {
+        return ApiResponse.ok(resultService.saveResult(matchId, request));
     }
 
     @Operation(summary = "경기 상세 조회")

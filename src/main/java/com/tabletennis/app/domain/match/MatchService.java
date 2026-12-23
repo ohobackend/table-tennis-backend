@@ -45,6 +45,8 @@ public class MatchService {
     private final EntityManager em;
     private final TournamentRepository tournamentRepository;
     private final TournamentRuleRepository ruleRepository;
+    private final CompetitionEntryDisplayResolver entryDisplayResolver;
+    private final com.tabletennis.app.domain.user.UserRepository userRepository;
     private final AuditLogService auditLogs;
 
     @Value("${match.sets-to-win}")
@@ -61,20 +63,104 @@ public class MatchService {
         return m;
     }
 
+    private int resolveBestOf(Match m) {
+        if (m.getBestOf() != null) return m.getBestOf();
+        Competition c = competitions.require(m.getCompetitionId());
+        if (c.getDrawBestOf() != null) return c.getDrawBestOf();
+        return ruleRepository.findById(new TournamentId(c.getTournamentYear(), c.getTournamentId()))
+            .map(TournamentRule::getBestOf)
+            .orElse(defaultSetsToWin * 2 - 1);
+    }
+
     public MatchResponse response(Match m) {
-        return mapper.response(m,
-            participants.findAll(Queries.eq("matchId", m.getMatchId()), Sort.by("side", "participantOrder")),
-            sets.findAll(Queries.eq("matchId", m.getMatchId()), Sort.by("setNumber")));
+        var mps = participants.findAll(Queries.eq("matchId", m.getMatchId()), Sort.by("side", "participantOrder"));
+        var matchSets = sets.findAll(Queries.eq("matchId", m.getMatchId()), Sort.by("setNumber"));
+        String resolvedStage = m.getStage() != null ? m.getStage() : (m.getGroupId() != null ? "GROUP" : "KNOCKOUT");
+        String groupName = m.getGroupId() != null
+            ? groups.findById(m.getGroupId()).map(Group::getGroupName).orElse(null)
+            : null;
+        int resolvedBestOf = resolveBestOf(m);
+
+        String sideAName = null;
+        String sideBName = null;
+        if (m.getSideAEntryId() != null || m.getSideBEntryId() != null) {
+            List<Long> ids = new ArrayList<>(2);
+            if (m.getSideAEntryId() != null) ids.add(m.getSideAEntryId());
+            if (m.getSideBEntryId() != null) ids.add(m.getSideBEntryId());
+            Map<Long, String> names = entryDisplayResolver.resolveDisplayNames(ids);
+            sideAName = m.getSideAEntryId() != null ? names.get(m.getSideAEntryId()) : null;
+            sideBName = m.getSideBEntryId() != null ? names.get(m.getSideBEntryId()) : null;
+        } else if (!mps.isEmpty()) {
+            Set<Integer> uids = new HashSet<>();
+            for (MatchParticipant mp : mps) uids.add(mp.getUserId());
+            Map<Integer, String> userNames = new HashMap<>();
+            for (var u : userRepository.findAllById(uids)) {
+                String nm = (u.getRealName() != null && !u.getRealName().isBlank()) ? u.getRealName() : u.getUserName();
+                userNames.put(u.getUserId(), nm);
+            }
+            List<String> aNames = mps.stream().filter(p -> p.getSide() == Side.SIDE_A)
+                .map(p -> userNames.get(p.getUserId())).filter(Objects::nonNull).toList();
+            List<String> bNames = mps.stream().filter(p -> p.getSide() == Side.SIDE_B)
+                .map(p -> userNames.get(p.getUserId())).filter(Objects::nonNull).toList();
+            if (!aNames.isEmpty()) sideAName = String.join(" / ", aNames);
+            if (!bNames.isEmpty()) sideBName = String.join(" / ", bNames);
+        }
+
+        String winnerName = null;
+        if (m.getWinnerSide() == WinnerSide.SIDE_A) winnerName = sideAName;
+        else if (m.getWinnerSide() == WinnerSide.SIDE_B) winnerName = sideBName;
+
+        return mapper.response(m, resolvedStage, groupName, resolvedBestOf, sideAName, sideBName, winnerName, mps, matchSets);
     }
 
     public MatchResponse get(int id) {
         return response(require(id));
     }
 
-    public ApiResponse<List<MatchResponse>> list(int competitionId, int page, int size, String sort) {
+    public ApiResponse<List<MatchResponse>> list(
+        int competitionId,
+        String stage,
+        Integer groupId,
+        Status status,
+        int page,
+        int size,
+        String sort
+    ) {
         competitions.require(competitionId);
-        var p = repository.findAll(Queries.eq("competitionId", competitionId),
-            Queries.page(page, size, sort, "matchId", Set.of("matchId", "matchRound", "matchNumber", "matchOrder", "scheduledAt")));
+        org.springframework.data.jpa.domain.Specification<Match> spec = Queries.eq("competitionId", competitionId);
+        if (stage != null && !stage.isBlank()) {
+            String st = stage.trim().toUpperCase(Locale.ROOT);
+            if (!Set.of("GROUP", "KNOCKOUT").contains(st)) {
+                throw new ApiException(ErrorCode.VALIDATION_ERROR, "stage는 GROUP 또는 KNOCKOUT이어야 합니다.");
+            }
+            if ("GROUP".equals(st)) {
+                spec = spec.and((r, q, b) -> b.or(
+                    b.equal(r.get("stage"), "GROUP"),
+                    b.and(b.isNull(r.get("stage")), b.isNotNull(r.get("groupId")))
+                ));
+            } else {
+                spec = spec.and((r, q, b) -> b.or(
+                    b.equal(r.get("stage"), "KNOCKOUT"),
+                    b.and(b.isNull(r.get("stage")), b.isNull(r.get("groupId")))
+                ));
+            }
+        }
+        if (groupId != null) {
+            spec = spec.and(Queries.eq("groupId", groupId));
+        }
+        if (status != null) {
+            spec = spec.and(Queries.eq("status", status));
+        }
+        if (page < 0 || size < 1 || size > 500) {
+            throw new ApiException(ErrorCode.VALIDATION_ERROR, "유효하지 않은 페이지 요청입니다.");
+        }
+        int pageIdx = page == 0 ? 0 : page - 1;
+        Sort parsedSort = Queries.parseSort(
+            sort,
+            "matchOrder",
+            Set.of("matchId", "matchRound", "matchNumber", "matchOrder", "scheduledAt", "rotation", "matchCode", "courtNumber")
+        ).and(Sort.by(Sort.Direction.ASC, "matchId"));
+        var p = repository.findAll(spec, org.springframework.data.domain.PageRequest.of(pageIdx, size, parsedSort));
         return ApiResponse.page(p.map(this::response).getContent(), page, size, p.getTotalElements());
     }
 
