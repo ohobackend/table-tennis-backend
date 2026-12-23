@@ -14,7 +14,18 @@ import java.util.*;
 public class UserService {
     private final UserRepository repository; private final UserMapper mapper;
     public User require(int id) { return repository.findById(id).orElseThrow(()->new ApiException(ErrorCode.NOT_FOUND)); }
-    public UserProfile get(int id) { return mapper.profile(require(id)); }
+
+    private void requireSelfOrAdmin(int id, Jwt jwt) {
+        if (jwt == null || (!jwt.getSubject().equals(Integer.toString(id)) && !"ADMIN".equals(jwt.getClaimAsString("role")))) {
+            throw new ApiException(ErrorCode.FORBIDDEN);
+        }
+    }
+
+    public UserProfile get(int id, Jwt jwt) {
+        requireSelfOrAdmin(id, jwt);
+        return mapper.profile(require(id));
+    }
+
     public ApiResponse<?> list(int page,int size,String sort,String keyword,String club,String gender) {
         Specification<User> spec=Queries.search(keyword,"userName","realName");
         if(club!=null) spec=spec.and(Queries.eq("clubName",club));
@@ -25,8 +36,9 @@ public class UserService {
         var result=repository.findAll(spec,Queries.page(page,size,sort,"userId",Set.of("userId","userName","realName")));
         return ApiResponse.page(result.map(mapper::profile).getContent(),page,size,result.getTotalElements());
     }
+
     @Transactional public UserProfile update(int id,UserUpdateRequest r,Jwt jwt) {
-        if(!jwt.getSubject().equals(Integer.toString(id)) && !"ADMIN".equals(jwt.getClaimAsString("role"))) throw new ApiException(ErrorCode.FORBIDDEN);
+        requireSelfOrAdmin(id, jwt);
         User u=require(id); mapper.update(r,u); return mapper.profile(u);
     }
 }
