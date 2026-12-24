@@ -7,6 +7,10 @@ import java.util.List;
 public record EntryResponse(
     Long entryId,
     Integer entryNo,
+    String entryKind,
+    String teamGenerationType,
+    Integer teamNo,
+    String teamName,
     String displayName,
     List<EntryMemberItem> members,
     String divisionLabel,

@@ -39,8 +39,26 @@ public class CompetitionEntryService {
     private final EntityManager em;
 
     public List<EntryResponse> list(int competitionId) {
+        return list(competitionId, null, null);
+    }
+
+    public List<EntryResponse> list(int competitionId, String entryKind, String teamGenerationType) {
         competitionService.require(competitionId);
+        if (entryKind != null && !entryKind.isBlank()
+            && !Set.of(CompetitionEntry.KIND_INDIVIDUAL, CompetitionEntry.KIND_PAIR, CompetitionEntry.KIND_TEAM).contains(entryKind)) {
+            throw new ApiException(ErrorCode.VALIDATION_ERROR, "entryKind는 INDIVIDUAL, PAIR, TEAM 중 하나여야 합니다.");
+        }
+        if (teamGenerationType != null && !teamGenerationType.isBlank()
+            && !Set.of(CompetitionEntry.GEN_MANUAL, CompetitionEntry.GEN_AUTO).contains(teamGenerationType)) {
+            throw new ApiException(ErrorCode.VALIDATION_ERROR, "teamGenerationType은 MANUAL 또는 AUTO여야 합니다.");
+        }
         List<CompetitionEntry> entries = entryRepository.findByCompetitionIdOrderByEntryNoAscEntryIdAsc(competitionId);
+        if (entryKind != null && !entryKind.isBlank()) {
+            entries = entries.stream().filter(e -> entryKind.equals(e.getEntryKind())).toList();
+        }
+        if (teamGenerationType != null && !teamGenerationType.isBlank()) {
+            entries = entries.stream().filter(e -> teamGenerationType.equals(e.getTeamGenerationType())).toList();
+        }
         return toResponses(entries);
     }
 
@@ -108,6 +126,16 @@ public class CompetitionEntryService {
         return null;
     }
 
+    public String resolveRegionScope(Competition c) {
+        return resolveRegionScope(c, findCriteria(c).orElse(null));
+    }
+
+    public boolean isTeamCompetition(Competition c) {
+        EventCriteria criteria = findCriteria(c).orElse(null);
+        String eventType = resolveEventType(c, criteria);
+        return "TEAM".equals(eventType) || c.getMatchFormat() == MatchFormat.TEAM;
+    }
+
     private String resolveRegionScope(Competition c, EventCriteria criteria) {
         if (criteria != null && criteria.getRegionScope() != null && !criteria.getRegionScope().isBlank()) {
             return criteria.getRegionScope();
@@ -131,9 +159,15 @@ public class CompetitionEntryService {
             ))
             .toList();
 
-        String displayName = members.stream()
+        String memberNames = members.stream()
             .map(Member::getName)
             .collect(Collectors.joining(" / "));
+
+        Integer teamNo = entry.getTeamNo();
+        String teamName = teamNo != null ? (teamNo + "팀") : null;
+        String displayName = teamName != null
+            ? (memberNames.isEmpty() ? teamName : teamName + " (" + memberNames + ")")
+            : memberNames;
 
         String divisionLabel = members.stream()
             .map(m -> effectiveDivision(m, regionScope))
@@ -149,6 +183,10 @@ public class CompetitionEntryService {
         return new EntryResponse(
             entry.getEntryId(),
             entry.getEntryNo(),
+            entry.getEntryKind(),
+            entry.getTeamGenerationType(),
+            teamNo,
+            teamName,
             displayName,
             memberItems,
             divisionLabel,
@@ -203,19 +241,43 @@ public class CompetitionEntryService {
         boolean isTeam = "TEAM".equals(eventType) || c.getMatchFormat() == MatchFormat.TEAM;
         boolean isDoubles = !isTeam && ("DOUBLES".equals(eventType) || "MIXED_DOUBLES".equals(eventType) || c.getMatchFormat() == MatchFormat.DOUBLES);
         List<Long> memberIds = request.memberIds();
+        String entryKind;
         if (isTeam) {
-            if (memberIds.size() < 2) {
-                throw new ApiException(ErrorCode.VALIDATION_ERROR, "단체전 종목은 최소 2명 이상의 선수를 등록해야 합니다.");
+            if (memberIds.isEmpty()) {
+                throw new ApiException(ErrorCode.VALIDATION_ERROR, "단체전 종목은 최소 1명 이상의 선수를 등록해야 합니다.");
             }
+            entryKind = memberIds.size() == 1 ? CompetitionEntry.KIND_INDIVIDUAL : CompetitionEntry.KIND_TEAM;
         } else {
             int expectedSize = isDoubles ? 2 : 1;
             if (memberIds.size() != expectedSize) {
                 throw new ApiException(ErrorCode.VALIDATION_ERROR,
                     expectedSize == 1 ? "단식 종목은 1명의 선수만 등록해야 합니다." : "복식/혼합복식 종목은 2명의 선수를 등록해야 합니다.");
             }
+            entryKind = isDoubles ? CompetitionEntry.KIND_PAIR : CompetitionEntry.KIND_INDIVIDUAL;
         }
         if (new HashSet<>(memberIds).size() != memberIds.size()) {
             throw new ApiException(ErrorCode.VALIDATION_ERROR, "동일 선수를 중복 지정할 수 없습니다.");
+        }
+
+        // 0) 단체전 등록 방식 혼합 금지: 개인 선등록(INDIVIDUAL) <-> 수동 팀 등록(MANUAL TEAM)
+        if (isTeam) {
+            if (CompetitionEntry.KIND_INDIVIDUAL.equals(entryKind)) {
+                long existingManualTeams = entryRepository.countByCompetitionIdAndEntryKindAndTeamGenerationType(
+                    competitionId, CompetitionEntry.KIND_TEAM, CompetitionEntry.GEN_MANUAL
+                );
+                if (existingManualTeams > 0) {
+                    throw new ApiException(ErrorCode.CONFLICT,
+                        "이미 수동 팀 등록 방식이 사용 중인 단체전 종목입니다. 개인 선등록과 수동 팀 등록을 혼합할 수 없습니다.");
+                }
+            } else if (CompetitionEntry.KIND_TEAM.equals(entryKind)) {
+                long existingManualIndividuals = entryRepository.countByCompetitionIdAndEntryKindAndTeamGenerationType(
+                    competitionId, CompetitionEntry.KIND_INDIVIDUAL, CompetitionEntry.GEN_MANUAL
+                );
+                if (existingManualIndividuals > 0) {
+                    throw new ApiException(ErrorCode.CONFLICT,
+                        "이미 개인 선등록 방식이 사용 중인 단체전 종목입니다. 개인 선등록과 수동 팀 등록을 혼합할 수 없습니다.");
+                }
+            }
         }
 
         List<Member> members = new ArrayList<>(memberIds.size());
@@ -225,13 +287,15 @@ public class CompetitionEntryService {
             members.add(m);
         }
 
-        // 1) 동일 종목 내 중복 선수 출전 검증 -> 409 CONFLICT
+        // 1) 동일 종목 내 중복 선수 출전 검증 (MANUAL 엔트리 간 중복만 차단, AUTO 편성 팀과는 공존 허용) -> 409 CONFLICT
         for (Member m : members) {
             long dupInComp = ((Number) em.createNativeQuery("""
                 select count(*)
                 from competition_entry_member cem
                 join competition_entry ce on ce.entry_id = cem.entry_id
-                where ce.competition_id = :cid and cem.member_id = :mid
+                where ce.competition_id = :cid
+                  and ce.team_generation_type = 'MANUAL'
+                  and cem.member_id = :mid
                 """)
                 .setParameter("cid", competitionId)
                 .setParameter("mid", m.getMemberId())
@@ -283,6 +347,8 @@ public class CompetitionEntryService {
         CompetitionEntry entry = new CompetitionEntry();
         entry.setCompetitionId(competitionId);
         entry.setEntryNo(nextEntryNo);
+        entry.setEntryKind(entryKind);
+        entry.setTeamGenerationType(CompetitionEntry.GEN_MANUAL);
         entry.setEligibilityStatus(eligibility.status());
         entry.setEligibilityMessage(eligibility.message());
         entry.setAttended(request.attended() == null || request.attended());

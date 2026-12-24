@@ -22,8 +22,12 @@ public class CompetitionEntryController {
 
     @Operation(summary = "종목별 참가 엔트리 목록 조회")
     @GetMapping
-    public ApiResponse<List<EntryResponse>> list(@PathVariable int competitionId) {
-        return ApiResponse.ok(service.list(competitionId));
+    public ApiResponse<List<EntryResponse>> list(
+        @PathVariable int competitionId,
+        @RequestParam(required = false) String entryKind,
+        @RequestParam(required = false) String teamGenerationType
+    ) {
+        return ApiResponse.ok(service.list(competitionId, entryKind, teamGenerationType));
     }
 
     @Operation(summary = "종목별 참가 엔트리 등록 (자격 자동 판정 및 중복 검증)")
