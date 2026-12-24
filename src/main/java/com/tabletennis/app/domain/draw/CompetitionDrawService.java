@@ -9,6 +9,8 @@ import com.tabletennis.app.domain.competition.CompetitionRepository;
 import com.tabletennis.app.domain.draw.dto.DrawGenerateRequest;
 import com.tabletennis.app.domain.draw.dto.DrawResponse;
 import com.tabletennis.app.domain.entry.CompetitionEntry;
+import com.tabletennis.app.domain.entry.CompetitionEntryMember;
+import com.tabletennis.app.domain.entry.CompetitionEntryMemberRepository;
 import com.tabletennis.app.domain.entry.CompetitionEntryRepository;
 import com.tabletennis.app.domain.entry.CompetitionEntryService;
 import com.tabletennis.app.domain.entry.dto.EntryResponse;
@@ -18,7 +20,10 @@ import com.tabletennis.app.domain.match.Match;
 import com.tabletennis.app.domain.match.MatchRepository;
 import com.tabletennis.app.domain.match.MatchService;
 import com.tabletennis.app.domain.match.dto.MatchResponse;
+import com.tabletennis.app.domain.member.Member;
+import com.tabletennis.app.domain.member.MemberRepository;
 import com.tabletennis.app.domain.setscore.SetScoreRepository;
+import jakarta.persistence.EntityManager;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
@@ -27,6 +32,7 @@ import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.time.ZoneId;
 import java.util.*;
+import java.util.stream.Collectors;
 
 @Service
 @RequiredArgsConstructor
@@ -37,11 +43,14 @@ public class CompetitionDrawService {
     private final CompetitionRepository competitionRepository;
     private final CompetitionGuard competitionGuard;
     private final CompetitionEntryRepository entryRepository;
+    private final CompetitionEntryMemberRepository entryMemberRepository;
     private final CompetitionEntryService entryService;
+    private final MemberRepository memberRepository;
     private final GroupRepository groupRepository;
     private final MatchRepository matchRepository;
     private final SetScoreRepository setScoreRepository;
     private final MatchService matchService;
+    private final EntityManager em;
 
     private boolean isCompletedRealMatch(Match m) {
         return !"Y".equals(m.getIsBye()) && (m.getStatus() == Status.COMPLETED || m.getStatus() == Status.WALKOVER);
@@ -50,7 +59,23 @@ public class CompetitionDrawService {
     public DrawResponse getDraw(int competitionId) {
         Competition c = competitionRepository.findById(competitionId)
             .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND, "종목을 찾을 수 없습니다."));
-        long attendedCount = entryRepository.countByCompetitionIdAndAttendedTrue(competitionId);
+
+        boolean isTeamComp = entryService.isTeamCompetition(c);
+        long manualIndividualCount = entryRepository.countByCompetitionIdAndEntryKindAndTeamGenerationType(
+            competitionId, CompetitionEntry.KIND_INDIVIDUAL, CompetitionEntry.GEN_MANUAL
+        );
+        boolean individualTeamMode = isTeamComp && manualIndividualCount > 0;
+        long attendedIndividualCount = individualTeamMode
+            ? entryRepository.countByCompetitionIdAndEntryKindAndTeamGenerationTypeAndAttendedTrue(
+                competitionId, CompetitionEntry.KIND_INDIVIDUAL, CompetitionEntry.GEN_MANUAL)
+            : 0L;
+
+        Optional<List<Integer>> expectedSizesOpt = individualTeamMode
+            ? computeAutoTeamSizes((int) attendedIndividualCount)
+            : Optional.empty();
+        List<Integer> expectedAutoTeamSizes = expectedSizesOpt.orElse(List.of());
+        Integer expectedAutoTeamCount = expectedSizesOpt.map(List::size).orElse(null);
+        boolean autoTeamFormationPossible = expectedSizesOpt.isPresent();
 
         List<Group> groups = groupRepository.findAll(
             Queries.eq("competitionId", competitionId),
@@ -60,6 +85,19 @@ public class CompetitionDrawService {
             Queries.eq("competitionId", competitionId),
             Sort.by(Sort.Direction.ASC, "matchOrder", "matchId")
         );
+
+        boolean hasDraw = !groups.isEmpty() || !allMatches.isEmpty();
+        long attendedCount;
+        if (individualTeamMode) {
+            long autoTeamCount = entryRepository.countByCompetitionIdAndTeamGenerationTypeAndAttendedTrue(
+                competitionId, CompetitionEntry.GEN_AUTO
+            );
+            attendedCount = hasDraw && autoTeamCount > 0 ? autoTeamCount : attendedIndividualCount;
+        } else {
+            attendedCount = entryRepository.countByCompetitionIdAndTeamGenerationTypeAndAttendedTrue(
+                competitionId, CompetitionEntry.GEN_MANUAL
+            );
+        }
 
         Map<Integer, List<MatchResponse>> matchesByGroup = new HashMap<>();
         TreeMap<Integer, List<MatchResponse>> knockoutByRound = new TreeMap<>();
@@ -108,12 +146,16 @@ public class CompetitionDrawService {
             c.getDrawSpreadSameClub() == null || c.getDrawSpreadSameClub()
         );
 
-        boolean hasDraw = !groups.isEmpty() || !allMatches.isEmpty();
         return new DrawResponse(
             competitionId,
             c.getCompetitionName(),
             hasDraw,
             attendedCount,
+            individualTeamMode,
+            attendedIndividualCount,
+            expectedAutoTeamCount,
+            autoTeamFormationPossible,
+            expectedAutoTeamSizes,
             settings,
             groupItems,
             knockoutRounds
@@ -134,15 +176,33 @@ public class CompetitionDrawService {
         boolean spreadSameClub = (req == null || req.spreadSameClub() == null) || req.spreadSameClub();
         boolean regenerate = (req == null || req.regenerate() == null) || req.regenerate();
         boolean force = req != null && Boolean.TRUE.equals(req.force());
+        List<List<Long>> manualTeamsReq = (req != null && req.manualTeams() != null && !req.manualTeams().isEmpty())
+            ? req.manualTeams() : null;
 
         List<CompetitionEntry> allEntries = entryRepository.findByCompetitionIdOrderByEntryNoAscEntryIdAsc(competitionId);
-        List<CompetitionEntry> attended = allEntries.stream()
-            .filter(e -> Boolean.TRUE.equals(e.getAttended()))
+        List<CompetitionEntry> manualEntries = allEntries.stream()
+            .filter(e -> CompetitionEntry.GEN_MANUAL.equals(e.getTeamGenerationType()))
+            .toList();
+        List<CompetitionEntry> autoEntries = allEntries.stream()
+            .filter(e -> CompetitionEntry.GEN_AUTO.equals(e.getTeamGenerationType()))
+            .toList();
+        List<CompetitionEntry> manualIndividuals = manualEntries.stream()
+            .filter(e -> CompetitionEntry.KIND_INDIVIDUAL.equals(e.getEntryKind()))
+            .toList();
+        List<CompetitionEntry> manualTeams = manualEntries.stream()
+            .filter(e -> CompetitionEntry.KIND_TEAM.equals(e.getEntryKind()))
             .toList();
 
-        if (attended.size() < 2) {
-            throw new ApiException(ErrorCode.UNPROCESSABLE_ENTITY,
-                "출석 확인(attended=true)된 참가 엔트리가 최소 2팀 이상이어야 대진표를 생성할 수 있습니다.");
+        boolean isTeamComp = entryService.isTeamCompetition(c);
+        if (isTeamComp && !manualIndividuals.isEmpty() && !manualTeams.isEmpty()) {
+            throw new ApiException(ErrorCode.CONFLICT,
+                "단체전 종목에 개인 선등록과 수동 팀 등록이 혼합되어 있어 대진표를 생성할 수 없습니다.");
+        }
+        boolean individualTeamMode = isTeamComp && !manualIndividuals.isEmpty();
+
+        if (!individualTeamMode && manualTeamsReq != null) {
+            throw new ApiException(ErrorCode.VALIDATION_ERROR,
+                "manualTeams는 개인 선등록 방식의 단체전 종목에서만 사용할 수 있습니다.");
         }
 
         List<Match> existingMatches = matchRepository.findAll(Queries.eq("competitionId", competitionId));
@@ -158,18 +218,51 @@ public class CompetitionDrawService {
                 throw new ApiException(ErrorCode.CONFLICT,
                     "이미 생성된 대진표가 존재합니다. 재생성하려면 regenerate=true로 요청하세요.");
             }
-            wipeDrawInternal(c, allEntries, existingGroups, existingMatches);
         }
 
         boolean useGroups = "GROUP_THEN_KNOCKOUT".equals(format) || "GROUP_ONLY".equals(format) || "ROUND_ROBIN".equals(format);
         boolean useKnockout = "GROUP_THEN_KNOCKOUT".equals(format) || "KNOCKOUT_ONLY".equals(format) || "SINGLE_ELIMINATION".equals(format);
 
+        List<CompetitionEntry> attended;
+        if (individualTeamMode) {
+            List<CompetitionEntry> attendedIndividuals = manualIndividuals.stream()
+                .filter(e -> Boolean.TRUE.equals(e.getAttended()))
+                .toList();
+            List<List<PlayerSeed>> plannedTeams = planTeamsForIndividualMode(c, attendedIndividuals, manualTeamsReq);
+
+            int plannedTeamCount = plannedTeams.size();
+            int groupCountCheck = "ROUND_ROBIN".equals(format) ? 1
+                : ((req != null && req.groupCount() != null) ? req.groupCount() : Math.min(2, plannedTeamCount));
+            if (useGroups && groupCountCheck > plannedTeamCount) {
+                throw new ApiException(ErrorCode.UNPROCESSABLE_ENTITY,
+                    "편성된 팀 수(" + plannedTeamCount + ")보다 많은 조(" + groupCountCheck + ")를 편성할 수 없습니다.");
+            }
+
+            if (!existingMatches.isEmpty() || !existingGroups.isEmpty() || !autoEntries.isEmpty()) {
+                wipeDrawInternal(c, allEntries, existingGroups, existingMatches);
+            }
+            attended = persistAutoFormedTeams(competitionId, plannedTeams);
+        } else {
+            attended = manualEntries.stream()
+                .filter(e -> Boolean.TRUE.equals(e.getAttended()))
+                .toList();
+            if (attended.size() < 2) {
+                throw new ApiException(ErrorCode.UNPROCESSABLE_ENTITY,
+                    "출석 확인(attended=true)된 참가 엔트리가 최소 2팀 이상이어야 대진표를 생성할 수 있습니다.");
+            }
+            int groupCountCheck = "ROUND_ROBIN".equals(format) ? 1
+                : ((req != null && req.groupCount() != null) ? req.groupCount() : Math.min(2, attended.size()));
+            if (useGroups && groupCountCheck > attended.size()) {
+                throw new ApiException(ErrorCode.UNPROCESSABLE_ENTITY,
+                    "출석 엔트리 수(" + attended.size() + ")보다 많은 조(" + groupCountCheck + ")를 편성할 수 없습니다.");
+            }
+            if (!existingMatches.isEmpty() || !existingGroups.isEmpty() || !autoEntries.isEmpty()) {
+                wipeDrawInternal(c, allEntries, existingGroups, existingMatches);
+            }
+        }
+
         int groupCount = "ROUND_ROBIN".equals(format) ? 1
             : ((req != null && req.groupCount() != null) ? req.groupCount() : Math.min(2, attended.size()));
-        if (useGroups && groupCount > attended.size()) {
-            throw new ApiException(ErrorCode.UNPROCESSABLE_ENTITY,
-                "출석 엔트리 수(" + attended.size() + ")보다 많은 조(" + groupCount + ")를 편성할 수 없습니다.");
-        }
 
         // Order entries: fixed seeds first, then entryNo order
         List<CompetitionEntry> seeded = new ArrayList<>();
@@ -375,6 +468,235 @@ public class CompetitionDrawService {
 
         groupRepository.deleteAll(existingGroups);
         groupRepository.flush();
+
+        // Remove AUTO-formed team entries and their member links, preserving MANUAL entries
+        List<CompetitionEntry> autoEntries = entries.stream()
+            .filter(e -> CompetitionEntry.GEN_AUTO.equals(e.getTeamGenerationType()))
+            .toList();
+        if (!autoEntries.isEmpty()) {
+            List<Long> autoIds = autoEntries.stream().map(CompetitionEntry::getEntryId).toList();
+            entryMemberRepository.deleteByEntryIdIn(autoIds);
+            entryMemberRepository.flush();
+            entryRepository.deleteAll(autoEntries);
+            entryRepository.flush();
+        }
+    }
+
+    public record PlayerSeed(
+        long entryId,
+        int entryNo,
+        long memberId,
+        String name,
+        int skillRank,
+        String clubName,
+        String eligibilityStatus,
+        String eligibilityMessage
+    ) {}
+
+    /**
+     * Split n attended individual players into teams of 4~5 players (at least 2 teams).
+     * Prefers 5-member teams to minimize total team count: k = ceil(n / 5), valid iff k >= 2 and 4*k <= n.
+     */
+    public static Optional<List<Integer>> computeAutoTeamSizes(int n) {
+        if (n < 8) return Optional.empty();
+        int teamCount = (n + 4) / 5;
+        if (teamCount < 2 || 4 * teamCount > n) return Optional.empty();
+        int fiveCount = n - 4 * teamCount;
+        int fourCount = teamCount - fiveCount;
+        List<Integer> sizes = new ArrayList<>(teamCount);
+        for (int i = 0; i < fiveCount; i++) sizes.add(5);
+        for (int i = 0; i < fourCount; i++) sizes.add(4);
+        return Optional.of(sizes);
+    }
+
+    /**
+     * Snake-draft players sorted by skillRank (division numeric ascending) while minimizing same-club overlap per team.
+     */
+    public static List<List<PlayerSeed>> assignAutoTeams(List<PlayerSeed> players, List<Integer> teamSizes) {
+        int teamCount = teamSizes.size();
+        List<PlayerSeed> sorted = new ArrayList<>(players);
+        sorted.sort(
+            Comparator.comparingInt(PlayerSeed::skillRank)
+                .thenComparing(p -> p.clubName() == null ? "\uFFFF" : p.clubName())
+                .thenComparingInt(PlayerSeed::entryNo)
+                .thenComparingLong(PlayerSeed::memberId)
+        );
+
+        List<List<PlayerSeed>> teams = new ArrayList<>(teamCount);
+        List<Map<String, Integer>> teamClubCounts = new ArrayList<>(teamCount);
+        for (int i = 0; i < teamCount; i++) {
+            teams.add(new ArrayList<>(teamSizes.get(i)));
+            teamClubCounts.add(new HashMap<>());
+        }
+
+        int idx = 0;
+        int round = 0;
+        while (idx < sorted.size()) {
+            List<Integer> eligible = new ArrayList<>(teamCount);
+            for (int t = 0; t < teamCount; t++) {
+                if (teams.get(t).size() < teamSizes.get(t)) {
+                    eligible.add(t);
+                }
+            }
+            if (round % 2 == 1) {
+                Collections.reverse(eligible);
+            }
+            int batchSize = Math.min(eligible.size(), sorted.size() - idx);
+            Set<Integer> usedInRound = new HashSet<>();
+            for (int b = 0; b < batchSize; b++) {
+                PlayerSeed p = sorted.get(idx + b);
+                String club = (p.clubName() != null && !p.clubName().isBlank()) ? p.clubName().trim() : null;
+                int bestTeam = -1;
+                int bestOverlap = Integer.MAX_VALUE;
+                for (int t : eligible) {
+                    if (usedInRound.contains(t)) continue;
+                    int overlap = (club == null) ? 0 : teamClubCounts.get(t).getOrDefault(club, 0);
+                    if (overlap < bestOverlap) {
+                        bestOverlap = overlap;
+                        bestTeam = t;
+                        if (overlap == 0) break;
+                    }
+                }
+                teams.get(bestTeam).add(p);
+                usedInRound.add(bestTeam);
+                if (club != null) {
+                    teamClubCounts.get(bestTeam).merge(club, 1, Integer::sum);
+                }
+            }
+            idx += batchSize;
+            round++;
+        }
+        return teams;
+    }
+
+    private List<List<PlayerSeed>> planTeamsForIndividualMode(
+        Competition c,
+        List<CompetitionEntry> attendedIndividuals,
+        List<List<Long>> manualTeamsReq
+    ) {
+        String regionScope = entryService.resolveRegionScope(c);
+        List<Long> entryIds = attendedIndividuals.stream().map(CompetitionEntry::getEntryId).toList();
+        List<CompetitionEntryMember> links = entryIds.isEmpty()
+            ? List.of()
+            : entryMemberRepository.findByEntryIdInOrderByEntryIdAscMemberOrderAsc(entryIds);
+        Set<Long> memberIds = links.stream().map(CompetitionEntryMember::getMemberId).collect(Collectors.toSet());
+        Map<Long, Member> memberMap = memberIds.isEmpty()
+            ? Map.of()
+            : memberRepository.findAllById(memberIds).stream().collect(Collectors.toMap(Member::getMemberId, m -> m));
+        Map<Long, Long> entryToMemberId = new HashMap<>();
+        for (CompetitionEntryMember link : links) {
+            entryToMemberId.putIfAbsent(link.getEntryId(), link.getMemberId());
+        }
+
+        List<PlayerSeed> seeds = new ArrayList<>(attendedIndividuals.size());
+        Map<Long, PlayerSeed> seedByMemberId = new LinkedHashMap<>();
+        for (CompetitionEntry e : attendedIndividuals) {
+            Long mid = entryToMemberId.get(e.getEntryId());
+            if (mid == null) continue;
+            Member m = memberMap.get(mid);
+            if (m == null) continue;
+            String effDiv = CompetitionEntryService.effectiveDivision(m, regionScope);
+            Integer divNum = CompetitionEntryService.divisionNumeric(effDiv);
+            int skillRank = divNum != null ? divNum : 999;
+            PlayerSeed seed = new PlayerSeed(
+                e.getEntryId(),
+                e.getEntryNo(),
+                m.getMemberId(),
+                m.getName(),
+                skillRank,
+                m.getClubName(),
+                e.getEligibilityStatus(),
+                e.getEligibilityMessage()
+            );
+            seeds.add(seed);
+            seedByMemberId.put(m.getMemberId(), seed);
+        }
+
+        if (manualTeamsReq != null) {
+            if (manualTeamsReq.size() < 2) {
+                throw new ApiException(ErrorCode.UNPROCESSABLE_ENTITY,
+                    "수동 팀 편성은 최소 2팀 이상이어야 대진표를 생성할 수 있습니다.");
+            }
+            Set<Long> assignedMembers = new HashSet<>();
+            List<List<PlayerSeed>> result = new ArrayList<>(manualTeamsReq.size());
+            for (int i = 0; i < manualTeamsReq.size(); i++) {
+                List<Long> teamMemberIds = manualTeamsReq.get(i);
+                if (teamMemberIds == null || teamMemberIds.size() < 2) {
+                    throw new ApiException(ErrorCode.VALIDATION_ERROR,
+                        (i + 1) + "팀은 최소 2명 이상의 선수를 포함해야 합니다.");
+                }
+                List<PlayerSeed> teamSeeds = new ArrayList<>(teamMemberIds.size());
+                for (Long mid : teamMemberIds) {
+                    if (!assignedMembers.add(mid)) {
+                        throw new ApiException(ErrorCode.CONFLICT,
+                            "동일 선수가 여러 팀에 중복 배정되었습니다: memberId=" + mid);
+                    }
+                    PlayerSeed seed = seedByMemberId.get(mid);
+                    if (seed == null) {
+                        throw new ApiException(ErrorCode.UNPROCESSABLE_ENTITY,
+                            "출석 확인(attended=true)된 개인 선등록 참가자만 수동 팀에 배정할 수 있습니다: memberId=" + mid);
+                    }
+                    teamSeeds.add(seed);
+                }
+                result.add(teamSeeds);
+            }
+            return result;
+        }
+
+        Optional<List<Integer>> sizesOpt = computeAutoTeamSizes(seeds.size());
+        if (sizesOpt.isEmpty()) {
+            throw new ApiException(ErrorCode.UNPROCESSABLE_ENTITY,
+                "출석 인원(" + seeds.size() + "명)은 4~5명 단위(최소 2팀)로 자동 팀 편성이 불가능합니다. "
+                    + "manualTeams로 수동 팀을 지정해 대진표를 생성해 주세요.");
+        }
+        return assignAutoTeams(seeds, sizesOpt.get());
+    }
+
+    private List<CompetitionEntry> persistAutoFormedTeams(int competitionId, List<List<PlayerSeed>> plannedTeams) {
+        int nextEntryNo = ((Number) em.createNativeQuery(
+            "select coalesce(max(entry_no), 0) + 1 from competition_entry where competition_id = :cid")
+            .setParameter("cid", competitionId)
+            .getSingleResult()).intValue();
+
+        String batchId = UUID.randomUUID().toString();
+        OffsetDateTime now = OffsetDateTime.now(SEOUL);
+        List<CompetitionEntry> created = new ArrayList<>(plannedTeams.size());
+
+        for (int i = 0; i < plannedTeams.size(); i++) {
+            List<PlayerSeed> team = plannedTeams.get(i);
+            List<String> warningMsgs = team.stream()
+                .filter(p -> "WARNING".equals(p.eligibilityStatus()))
+                .map(p -> p.eligibilityMessage() != null ? p.eligibilityMessage() : (p.name() + " 자격 확인 필요"))
+                .toList();
+
+            CompetitionEntry entry = new CompetitionEntry();
+            entry.setCompetitionId(competitionId);
+            entry.setEntryNo(nextEntryNo++);
+            entry.setEntryKind(CompetitionEntry.KIND_TEAM);
+            entry.setTeamGenerationType(CompetitionEntry.GEN_AUTO);
+            entry.setAutoBatchId(batchId);
+            entry.setTeamNo(i + 1);
+            entry.setEligibilityStatus(warningMsgs.isEmpty() ? "CONFIRMED" : "WARNING");
+            if (!warningMsgs.isEmpty()) {
+                String combined = String.join("; ", warningMsgs);
+                entry.setEligibilityMessage(combined.length() > 300 ? combined.substring(0, 300) : combined);
+            }
+            entry.setAttended(true);
+            entry.setCreatedAt(now);
+            entry.setUpdatedAt(now);
+            entryRepository.saveAndFlush(entry);
+
+            for (int mIdx = 0; mIdx < team.size(); mIdx++) {
+                CompetitionEntryMember link = new CompetitionEntryMember();
+                link.setEntryId(entry.getEntryId());
+                link.setMemberId(team.get(mIdx).memberId());
+                link.setMemberOrder(mIdx + 1);
+                entryMemberRepository.save(link);
+            }
+            created.add(entry);
+        }
+        entryMemberRepository.flush();
+        return created;
     }
 
     private void createKnockoutShell(

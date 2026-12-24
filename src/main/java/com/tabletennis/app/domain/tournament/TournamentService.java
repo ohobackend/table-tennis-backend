@@ -47,6 +47,7 @@ public class TournamentService {
             from competition_entry ce
             join competition c on c.competition_id = ce.competition_id
             where c.tournament_year=:y and c.tournament_id=:id
+              and ce.team_generation_type = 'MANUAL'
             """).setParameter("y", year).setParameter("id", tid).getSingleResult()).longValue();
         long currentParticipants = legacyParticipants > 0 ? legacyParticipants : entryParticipants;
         int competitionCount = ((Number) em.createNativeQuery(
@@ -74,7 +75,7 @@ public class TournamentService {
                    c.competition_name,
                    coalesce(c.event_type, c.match_format, 'SINGLES') as event_type,
                    c.status,
-                   (select count(*) from competition_entry ce where ce.competition_id = c.competition_id) as entry_cnt,
+                   (select count(*) from competition_entry ce where ce.competition_id = c.competition_id and ce.team_generation_type = 'MANUAL') as entry_cnt,
                    (select count(*) from "match" m where m.competition_id = c.competition_id) as total_matches,
                    (select count(*) from "match" m where m.competition_id = c.competition_id and m.status in ('COMPLETED','WALKOVER')) as completed_matches,
                    (select count(*) from "group" g where g.competition_id = c.competition_id) as group_cnt

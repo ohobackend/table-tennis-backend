@@ -11,6 +11,11 @@ public record DrawResponse(
     String competitionName,
     boolean hasDraw,
     long attendedEntryCount,
+    boolean individualTeamMode,
+    long attendedIndividualCount,
+    Integer expectedAutoTeamCount,
+    boolean autoTeamFormationPossible,
+    List<Integer> expectedAutoTeamSizes,
     DrawSettings settings,
     List<DrawGroupItem> groups,
     List<DrawKnockoutRound> knockout

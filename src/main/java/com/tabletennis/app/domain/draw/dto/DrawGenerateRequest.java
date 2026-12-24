@@ -2,7 +2,11 @@ package com.tabletennis.app.domain.draw.dto;
 
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
+import jakarta.validation.constraints.NotEmpty;
+import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Pattern;
+import jakarta.validation.constraints.Positive;
+import java.util.List;
 
 public record DrawGenerateRequest(
     @Pattern(
@@ -29,5 +33,6 @@ public record DrawGenerateRequest(
 
     Boolean spreadSameClub,
     Boolean regenerate,
-    Boolean force
+    Boolean force,
+    List<@NotEmpty(message = "수동 편성 팀에는 최소 1명 이상이 포함되어야 합니다.") List<@NotNull @Positive Long>> manualTeams
 ) {}

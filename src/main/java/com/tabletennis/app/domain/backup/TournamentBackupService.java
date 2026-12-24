@@ -160,6 +160,10 @@ public class TournamentBackupService {
                     ce.getEntryId(),
                     cid,
                     ce.getEntryNo(),
+                    ce.getEntryKind(),
+                    ce.getTeamGenerationType(),
+                    ce.getAutoBatchId(),
+                    ce.getTeamNo(),
                     entryMembersMap.getOrDefault(ce.getEntryId(), List.of()),
                     ce.getEligibilityStatus(),
                     ce.getEligibilityMessage(),
@@ -394,9 +398,22 @@ public class TournamentBackupService {
         for (EntrySnapshot es : nullSafe(payload.entries())) {
             Integer newCid = compIdMap.get(es.competitionId());
             if (newCid == null) continue;
+            List<Long> oldMids = nullSafe(es.memberIds());
+            String resolvedKind = es.entryKind();
+            if (resolvedKind == null || resolvedKind.isBlank()) {
+                resolvedKind = oldMids.size() <= 1 ? CompetitionEntry.KIND_INDIVIDUAL
+                    : (oldMids.size() == 2 ? CompetitionEntry.KIND_PAIR : CompetitionEntry.KIND_TEAM);
+            }
+            String resolvedGenType = (es.teamGenerationType() != null && !es.teamGenerationType().isBlank())
+                ? es.teamGenerationType() : CompetitionEntry.GEN_MANUAL;
+
             CompetitionEntry ce = new CompetitionEntry();
             ce.setCompetitionId(newCid);
             ce.setEntryNo(es.entryNo() != null ? es.entryNo() : (entryIdMap.size() + 1));
+            ce.setEntryKind(resolvedKind);
+            ce.setTeamGenerationType(resolvedGenType);
+            ce.setAutoBatchId(es.autoBatchId());
+            ce.setTeamNo(es.teamNo());
             ce.setEligibilityStatus(es.eligibilityStatus() != null ? es.eligibilityStatus() : "CONFIRMED");
             ce.setEligibilityMessage(es.eligibilityMessage());
             ce.setAttended(es.attended());
@@ -412,7 +429,6 @@ public class TournamentBackupService {
                 entryIdMap.put(es.entryId(), ce.getEntryId());
             }
 
-            List<Long> oldMids = nullSafe(es.memberIds());
             for (int i = 0; i < oldMids.size(); i++) {
                 Long newMid = memberIdMap.get(oldMids.get(i));
                 if (newMid == null && memberRepository.existsById(oldMids.get(i))) {
