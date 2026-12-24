@@ -27,7 +27,9 @@ public class GlobalExceptionHandler {
     }
     @ExceptionHandler({HttpMessageNotReadableException.class,
         MethodArgumentTypeMismatchException.class, ConstraintViolationException.class,
-        HandlerMethodValidationException.class, org.springframework.web.bind.MissingServletRequestParameterException.class})
+        HandlerMethodValidationException.class, org.springframework.web.bind.MissingServletRequestParameterException.class,
+        org.springframework.web.multipart.support.MissingServletRequestPartException.class,
+        org.springframework.web.multipart.MultipartException.class})
     public ResponseEntity<ApiResponse<Void>> validation(Exception e) { return response(ErrorCode.VALIDATION_ERROR,ErrorCode.VALIDATION_ERROR.message,null); }
     @ExceptionHandler({DataIntegrityViolationException.class, OptimisticLockingFailureException.class, PessimisticLockingFailureException.class})
     public ResponseEntity<ApiResponse<Void>> conflict(Exception e) { return response(ErrorCode.CONFLICT,ErrorCode.CONFLICT.message,null); }
