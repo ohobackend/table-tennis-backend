@@ -9,6 +9,13 @@ import java.time.OffsetDateTime;
 @Table(name = "competition_entry")
 @Getter @Setter
 public class CompetitionEntry {
+    public static final String KIND_INDIVIDUAL = "INDIVIDUAL";
+    public static final String KIND_PAIR = "PAIR";
+    public static final String KIND_TEAM = "TEAM";
+
+    public static final String GEN_MANUAL = "MANUAL";
+    public static final String GEN_AUTO = "AUTO";
+
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     @Column(name = "entry_id")
@@ -19,6 +26,18 @@ public class CompetitionEntry {
 
     @Column(name = "entry_no", nullable = false)
     private Integer entryNo;
+
+    @Column(name = "entry_kind", length = 20, nullable = false)
+    private String entryKind = KIND_INDIVIDUAL;
+
+    @Column(name = "team_generation_type", length = 20, nullable = false)
+    private String teamGenerationType = GEN_MANUAL;
+
+    @Column(name = "auto_batch_id", length = 36)
+    private String autoBatchId;
+
+    @Column(name = "team_no")
+    private Integer teamNo;
 
     @Column(name = "eligibility_status", length = 20, nullable = false)
     private String eligibilityStatus = "CONFIRMED";

@@ -8,4 +8,5 @@ public interface CompetitionEntryMemberRepository extends JpaRepository<Competit
     List<CompetitionEntryMember> findByEntryIdOrderByMemberOrderAsc(Long entryId);
     List<CompetitionEntryMember> findByEntryIdInOrderByEntryIdAscMemberOrderAsc(Collection<Long> entryIds);
     boolean existsByMemberId(Long memberId);
+    void deleteByEntryIdIn(Collection<Long> entryIds);
 }
