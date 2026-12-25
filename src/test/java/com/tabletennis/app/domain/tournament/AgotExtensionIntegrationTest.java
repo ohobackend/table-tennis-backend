@@ -647,6 +647,30 @@ class AgotExtensionIntegrationTest extends ApiIntegrationTest {
         assertThat(criteriaReqSchema.path("properties").has("maxHandicap")).isTrue();
         assertThat(criteriaReqSchema.path("properties").has("description")).isTrue();
         assertThat(criteriaReqSchema.path("properties").has("displayOrder")).isTrue();
+
+        // Verify 7/8/9-set OpenAPI schema constraints (bestOf 3..9, setNumber 1..9, maxItems 9, DRAW enum)
+        JsonNode drawReqSchema = schemas.path("DrawGenerateRequest");
+        assertThat(drawReqSchema.path("properties").path("bestOf").path("minimum").asInt()).isEqualTo(3);
+        assertThat(drawReqSchema.path("properties").path("bestOf").path("maximum").asInt()).isEqualTo(9);
+        assertThat(drawReqSchema.path("properties").has("playAllSets")).isTrue();
+
+        JsonNode setPointSchema = schemas.path("SetPointItem");
+        assertThat(setPointSchema.path("properties").path("setNumber").path("minimum").asInt()).isEqualTo(1);
+        assertThat(setPointSchema.path("properties").path("setNumber").path("maximum").asInt()).isEqualTo(9);
+        assertThat(schemas.path("MatchResultRequest").path("properties").path("sets").path("maxItems").asInt()).isEqualTo(9);
+
+        JsonNode scoreSchema = schemas.path("Score");
+        assertThat(scoreSchema.path("properties").path("setNumber").path("minimum").asInt()).isEqualTo(1);
+        assertThat(scoreSchema.path("properties").path("setNumber").path("maximum").asInt()).isEqualTo(9);
+        assertThat(schemas.path("Batch").path("properties").path("sets").path("maxItems").asInt()).isEqualTo(9);
+
+        List<String> winnerEnums = new ArrayList<>();
+        schemas.path("MatchResponse").path("properties").path("winnerSide").path("enum")
+            .forEach(n -> winnerEnums.add(n.asText()));
+        if (winnerEnums.isEmpty()) {
+            schemas.path("WinnerSide").path("enum").forEach(n -> winnerEnums.add(n.asText()));
+        }
+        assertThat(winnerEnums).contains("SIDE_A", "SIDE_B", "DRAW");
     }
 
     @Test
@@ -1110,5 +1134,290 @@ class AgotExtensionIntegrationTest extends ApiIntegrationTest {
             .andExpect(status().isOk());
         mvc.perform(get("/api/v1/event-criteria/" + teamId2))
             .andExpect(status().isNotFound());
+    }
+
+    private List<Map<String, Object>> buildSetItems(int aWins, int bWins) {
+        List<Map<String, Object>> items = new ArrayList<>(aWins + bWins);
+        int seq = 1;
+        // Put ALL of Side A's wins first so post-majority sets are exercised directly
+        for (int i = 0; i < aWins; i++) {
+            items.add(Map.of("setNumber", seq++, "sideAPoint", 11, "sideBPoint", 7));
+        }
+        for (int i = 0; i < bWins; i++) {
+            items.add(Map.of("setNumber", seq++, "sideAPoint", 7, "sideBPoint", 11));
+        }
+        return items;
+    }
+
+    @Test
+    void teamSevenEightNineSetDrawsFullSetsDraw44StandingsSetEndpointsAndBackupRestore() throws Exception {
+        var t = created("/api/v1/tournaments", Map.of(
+            "tournamentYear", 2026,
+            "tournamentName", "7·8·9세트 단체전 검증 대회",
+            "region", "마포구",
+            "hostName", "AGOT",
+            "startDate", "2026-12-25",
+            "endDate", "2026-12-25"
+        ));
+        String tp = tournamentPath(t);
+
+        long p1 = createMember("단체선수1", "M", "3부", "3부", "클럽A", true, 1985);
+        long p2 = createMember("단체선수2", "M", "4부", "4부", "클럽A", true, 1986);
+        long p3 = createMember("단체선수3", "M", "4부", "4부", "클럽B", true, 1987);
+        long p4 = createMember("단체선수4", "M", "5부", "5부", "클럽B", true, 1988);
+        long p5 = createMember("단체선수5", "M", "5부", "5부", "클럽C", true, 1989);
+        long p6 = createMember("단체선수6", "M", "6부", "6부", "클럽C", true, 1990);
+
+        // Competition 1: test bestOf = 7, 8, 9 draw generation, bestOf = 10 & 6 rejection, and 8-set 4:4 GROUP vs KNOCKOUT
+        int teamCriteriaId = created("/api/v1/event-criteria", Map.of(
+            "category", "TEAM",
+            "name", "8세트 오픈 단체전",
+            "regionScope", "OPEN",
+            "divisionRange", "부수합 제한 없음"
+        )).path("criteriaId").asInt();
+        int comp8 = created(tp + "/competitions", Map.of("criteriaId", teamCriteriaId)).path("competitionId").asInt();
+        long e1 = created("/api/v1/competitions/" + comp8 + "/entries", Map.of("memberIds", List.of(p1, p2))).path("entryId").asLong();
+        long e2 = created("/api/v1/competitions/" + comp8 + "/entries", Map.of("memberIds", List.of(p3, p4))).path("entryId").asLong();
+        long e3 = created("/api/v1/competitions/" + comp8 + "/entries", Map.of("memberIds", List.of(p5, p6))).path("entryId").asLong();
+
+        // Reject bestOf = 10 and bestOf = 6 -> 400
+        mvc.perform(body(post("/api/v1/competitions/" + comp8 + "/draw").with(admin()), Map.of("bestOf", 10)))
+            .andExpect(status().isBadRequest());
+        mvc.perform(body(post("/api/v1/competitions/" + comp8 + "/draw").with(admin()), Map.of("bestOf", 6)))
+            .andExpect(status().isBadRequest());
+
+        // Accept bestOf = 7 -> regenerate with bestOf = 9 -> regenerate with bestOf = 8 (1 group of 3 + knockout final)
+        mvc.perform(body(post("/api/v1/competitions/" + comp8 + "/draw").with(admin()), Map.of(
+            "format", "ROUND_ROBIN", "bestOf", 7, "playAllSets", true
+        ))).andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.settings.bestOf").value(7))
+            .andExpect(jsonPath("$.data.settings.playAllSets").value(true));
+
+        mvc.perform(body(post("/api/v1/competitions/" + comp8 + "/draw").with(admin()), Map.of(
+            "format", "ROUND_ROBIN", "bestOf", 9, "playAllSets", true, "regenerate", true
+        ))).andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.settings.bestOf").value(9));
+
+        var draw8Res = mvc.perform(body(post("/api/v1/competitions/" + comp8 + "/draw").with(admin()), Map.of(
+            "format", "GROUP_THEN_KNOCKOUT",
+            "groupCount", 1,
+            "qualifyPerGroup", 2,
+            "bestOf", 8,
+            "playAllSets", true,
+            "regenerate", true
+        ))).andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.settings.bestOf").value(8))
+            .andReturn();
+        JsonNode draw8 = json.readTree(draw8Res.getResponse().getContentAsString()).path("data");
+        JsonNode gMatches = draw8.path("groups").get(0).path("matches");
+        int koFinalId = draw8.path("knockout").get(0).path("matches").get(0).path("matchId").asInt();
+
+        // Complete the 3 group matches in 8-set mode:
+        // e1 vs e2 -> 4:4 DRAW (with 8 detailed sets!)
+        // e1 vs e3 -> e1 wins 6:2
+        // e2 vs e3 -> e2 wins 5:3
+        int drawMatchId = -1;
+        for (JsonNode gm : gMatches) {
+            int mid = gm.path("matchId").asInt();
+            long sa = gm.path("sideAEntryId").asLong();
+            long sb = gm.path("sideBEntryId").asLong();
+            if ((sa == e1 && sb == e2) || (sa == e2 && sb == e1)) {
+                drawMatchId = mid;
+                mvc.perform(body(put("/api/v1/matches/" + mid + "/result").with(admin()), Map.of(
+                    "sideASets", 4,
+                    "sideBSets", 4,
+                    "sets", buildSetItems(4, 4)
+                ))).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.status").value("COMPLETED"))
+                    .andExpect(jsonPath("$.data.winnerSide").value("DRAW"))
+                    .andExpect(jsonPath("$.data.winnerName").value("무승부"))
+                    .andExpect(jsonPath("$.data.bestOf").value(8))
+                    .andExpect(jsonPath("$.data.totalSets").value(8))
+                    .andExpect(jsonPath("$.data.sets.length()").value(8));
+            } else if (sa == e1 || sb == e1) {
+                int aWins = sa == e1 ? 6 : 2;
+                int bWins = sa == e1 ? 2 : 6;
+                mvc.perform(body(put("/api/v1/matches/" + mid + "/result").with(admin()), Map.of(
+                    "sideASets", aWins,
+                    "sideBSets", bWins,
+                    "sets", buildSetItems(aWins, bWins)
+                ))).andExpect(status().isOk());
+            } else {
+                int aWins = sa == e2 ? 5 : 3;
+                int bWins = sa == e2 ? 3 : 5;
+                mvc.perform(body(put("/api/v1/matches/" + mid + "/result").with(admin()), Map.of(
+                    "sideASets", aWins,
+                    "sideBSets", bWins,
+                    "sets", buildSetItems(aWins, bWins)
+                ))).andExpect(status().isOk());
+            }
+        }
+        assertThat(drawMatchId).isPositive();
+
+        // Verify standings reflect 4:4 draw properly:
+        // e1: 1W 1D 0L (10:6) -> rank 1, e2: 1W 1D 0L (9:7) -> rank 2, e3: 0W 0D 2L (5:11) -> rank 3
+        mvc.perform(get("/api/v1/competitions/" + comp8 + "/standings"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.groups[0].tieUnresolved").value(false))
+            .andExpect(jsonPath("$.data.groups[0].rows[0].entryId").value(e1))
+            .andExpect(jsonPath("$.data.groups[0].rows[0].rank").value(1))
+            .andExpect(jsonPath("$.data.groups[0].rows[0].played").value(2))
+            .andExpect(jsonPath("$.data.groups[0].rows[0].wins").value(1))
+            .andExpect(jsonPath("$.data.groups[0].rows[0].draws").value(1))
+            .andExpect(jsonPath("$.data.groups[0].rows[0].losses").value(0))
+            .andExpect(jsonPath("$.data.groups[0].rows[0].setsWon").value(10))
+            .andExpect(jsonPath("$.data.groups[0].rows[0].setsLost").value(6))
+            .andExpect(jsonPath("$.data.groups[0].rows[1].entryId").value(e2))
+            .andExpect(jsonPath("$.data.groups[0].rows[1].rank").value(2))
+            .andExpect(jsonPath("$.data.groups[0].rows[1].draws").value(1))
+            .andExpect(jsonPath("$.data.groups[0].rows[2].entryId").value(e3))
+            .andExpect(jsonPath("$.data.groups[0].rows[2].rank").value(3))
+            .andExpect(jsonPath("$.data.groups[0].rows[2].losses").value(2));
+
+        // Knockout final T-01 is now seeded with e1 & e2 -> 4:4 draw MUST be rejected with 400 in KNOCKOUT!
+        mvc.perform(body(put("/api/v1/matches/" + koFinalId + "/result").with(admin()), Map.of(
+            "sideASets", 4,
+            "sideBSets", 4,
+            "sets", buildSetItems(4, 4)
+        ))).andExpect(status().isBadRequest());
+
+        // Decisive 5:3 result in 8-set knockout final succeeds!
+        mvc.perform(body(put("/api/v1/matches/" + koFinalId + "/result").with(admin()), Map.of(
+            "sideASets", 5,
+            "sideBSets", 3,
+            "sets", buildSetItems(5, 3)
+        ))).andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.status").value("COMPLETED"));
+
+        // Competition 2: created with bestOf = 5 (default singles), verify extended 7-set (5:2) & 9-set (6:3) input,
+        // POST /sets (9 sets) + PUT /sets/{setId} on set 8 & 9, and 10-set rejection!
+        int compExt = created(tp + "/competitions", Map.of("criteriaId", 3)).path("competitionId").asInt();
+        for (long pid : List.of(p1, p2, p3, p4)) {
+            created("/api/v1/competitions/" + compExt + "/entries", Map.of("memberIds", List.of(pid)));
+        }
+        var extDrawRes = mvc.perform(body(post("/api/v1/competitions/" + compExt + "/draw").with(admin()), Map.of(
+            "format", "ROUND_ROBIN", "bestOf", 5
+        ))).andExpect(status().isOk()).andReturn();
+        JsonNode extMatches = json.readTree(extDrawRes.getResponse().getContentAsString()).path("data").path("groups").get(0).path("matches");
+        int extM1 = extMatches.get(0).path("matchId").asInt();
+        int extM2 = extMatches.get(1).path("matchId").asInt();
+        int extM3 = extMatches.get(2).path("matchId").asInt();
+
+        // 10-set rejection tests (PUT /result & POST /sets) -> 400
+        mvc.perform(body(put("/api/v1/matches/" + extM1 + "/result").with(admin()), Map.of(
+            "sideASets", 6, "sideBSets", 4
+        ))).andExpect(status().isBadRequest());
+        mvc.perform(body(put("/api/v1/matches/" + extM1 + "/result").with(admin()), Map.of(
+            "sideASets", 6, "sideBSets", 4, "sets", buildSetItems(6, 4)
+        ))).andExpect(status().isBadRequest());
+        mvc.perform(body(post("/api/v1/matches/" + extM3 + "/sets").with(admin()), Map.of(
+            "sets", buildSetItems(6, 4)
+        ))).andExpect(status().isBadRequest());
+
+        var invalidDeuce = buildSetItems(5, 2);
+        invalidDeuce.set(6, Map.of("setNumber", 7, "sideAPoint", 10, "sideBPoint", 11));
+        var duplicateNumber = buildSetItems(5, 2);
+        duplicateNumber.set(6, duplicateNumber.get(5));
+        for (var invalid : List.of(invalidDeuce, duplicateNumber, buildSetItems(6, 1))) {
+            mvc.perform(body(put("/api/v1/matches/" + extM1 + "/result").with(admin()), Map.of(
+                "sideASets", 5, "sideBSets", 2, "sets", invalid
+            ))).andExpect(status().isBadRequest());
+        }
+
+        // Extended 7-set full-set (5:2, sets 1..5 won by A first) on a bestOf=5 match -> updates bestOf=7 & totalSets=7
+        mvc.perform(body(put("/api/v1/matches/" + extM1 + "/result").with(admin()), Map.of(
+            "sideASets", 5,
+            "sideBSets", 2,
+            "sets", buildSetItems(5, 2)
+        ))).andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.bestOf").value(7))
+            .andExpect(jsonPath("$.data.totalSets").value(7))
+            .andExpect(jsonPath("$.data.sets.length()").value(7));
+
+        // Extended 9-set full-set (6:3, sets 1..6 won by A first) on a bestOf=5 match -> updates bestOf=9 & totalSets=9
+        mvc.perform(body(put("/api/v1/matches/" + extM2 + "/result").with(admin()), Map.of(
+            "sideASets", 6,
+            "sideBSets", 3,
+            "sets", buildSetItems(6, 3)
+        ))).andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.bestOf").value(9))
+            .andExpect(jsonPath("$.data.totalSets").value(9))
+            .andExpect(jsonPath("$.data.sets[8].setNumber").value(9));
+
+        mvc.perform(body(put("/api/v1/matches/" + extM2 + "/result").with(admin()), Map.of(
+            "sideASets", 4, "sideBSets", 3
+        ))).andExpect(status().isBadRequest());
+
+        // POST /api/v1/matches/{id}/sets with 9 sets & PUT /api/v1/matches/{id}/sets/{setId} on setNumber 8 & 9
+        JsonNode batch9Res = created("/api/v1/matches/" + extM3 + "/sets", Map.of("sets", buildSetItems(7, 2)));
+        assertThat(batch9Res.path("bestOf").asInt()).isEqualTo(9);
+        assertThat(batch9Res.path("totalSets").asInt()).isEqualTo(9);
+        assertThat(batch9Res.path("sideASets").asInt()).isEqualTo(7);
+        assertThat(batch9Res.path("sideBSets").asInt()).isEqualTo(2);
+        int set8Id = batch9Res.path("sets").get(7).path("setId").asInt();
+        int set9Id = batch9Res.path("sets").get(8).path("setId").asInt();
+
+        mvc.perform(body(put("/api/v1/matches/" + extM3 + "/sets/" + set8Id).with(admin()), Map.of(
+            "setNumber", 8, "sideAPoint", 11, "sideBPoint", 9, "reason", "8세트 점수 정정"
+        ))).andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.sideASets").value(8))
+            .andExpect(jsonPath("$.data.sideBSets").value(1));
+
+        mvc.perform(body(put("/api/v1/matches/" + extM3 + "/sets/" + set9Id).with(admin()), Map.of(
+            "setNumber", 9, "sideAPoint", 11, "sideBPoint", 5, "reason", "9세트 점수 정정"
+        ))).andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.sideASets").value(9))
+            .andExpect(jsonPath("$.data.sideBSets").value(0));
+
+        // Backup & Restore round-trip check for bestOf 8/9, setNumber 8/9, and DRAW
+        var backupRes = mvc.perform(get(tp + "/backup").with(admin()))
+            .andExpect(status().isOk())
+            .andReturn();
+        JsonNode backupPayload = json.readTree(backupRes.getResponse().getContentAsString()).path("data");
+
+        var copyRes = mvc.perform(body(post("/api/v1/tournaments/restore?mode=copy").with(admin()), backupPayload))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.mode").value("copy"))
+            .andReturn();
+        int copiedTid = json.readTree(copyRes.getResponse().getContentAsString()).path("data").path("tournamentId").asInt();
+
+        var copiedCompsRes = mvc.perform(get("/api/v1/tournaments/2026/" + copiedTid + "/competitions"))
+            .andExpect(status().isOk())
+            .andReturn();
+        JsonNode copiedComps = json.readTree(copiedCompsRes.getResponse().getContentAsString()).path("data");
+        int copiedComp8 = copiedComps.get(0).path("competitionId").asInt();
+        int copiedCompExt = copiedComps.get(1).path("competitionId").asInt();
+
+        var copiedDraw8Res = mvc.perform(get("/api/v1/competitions/" + copiedComp8 + "/draw"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.settings.bestOf").value(8))
+            .andExpect(jsonPath("$.data.settings.playAllSets").value(true))
+            .andReturn();
+        JsonNode copiedGroupMatches = json.readTree(copiedDraw8Res.getResponse().getContentAsString())
+            .path("data").path("groups").get(0).path("matches");
+        boolean foundRestoredDraw = false;
+        for (JsonNode cm : copiedGroupMatches) {
+            if ("DRAW".equals(cm.path("winnerSide").asText())) {
+                foundRestoredDraw = true;
+                assertThat(cm.path("winnerName").asText()).isEqualTo("무승부");
+                assertThat(cm.path("bestOf").asInt()).isEqualTo(8);
+                assertThat(cm.path("sets").size()).isEqualTo(8);
+                assertThat(cm.path("sets").get(7).path("setNumber").asInt()).isEqualTo(8);
+            }
+        }
+        assertThat(foundRestoredDraw).isTrue();
+
+        var copiedExtMatchesRes = mvc.perform(get("/api/v1/competitions/" + copiedCompExt + "/matches"))
+            .andExpect(status().isOk())
+            .andReturn();
+        JsonNode copiedExtMatches = json.readTree(copiedExtMatchesRes.getResponse().getContentAsString()).path("data");
+        boolean foundRestored9Sets = false;
+        for (JsonNode cm : copiedExtMatches) {
+            if (cm.path("bestOf").asInt() == 9 && cm.path("sets").size() == 9) {
+                foundRestored9Sets = true;
+                assertThat(cm.path("sets").get(8).path("setNumber").asInt()).isEqualTo(9);
+            }
+        }
+        assertThat(foundRestored9Sets).isTrue();
     }
 }
