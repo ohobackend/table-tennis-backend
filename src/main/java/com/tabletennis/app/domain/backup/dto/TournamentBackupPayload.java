@@ -96,6 +96,7 @@ public record TournamentBackupPayload(
         Integer drawBestOf,
         Integer drawTableCount,
         Boolean drawSpreadSameClub,
+        Boolean drawPlayAllSets,
         boolean awardsConfirmed
     ) {}
 

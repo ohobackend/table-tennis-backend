@@ -35,8 +35,8 @@ public class TournamentRuleService {
     @Transactional
     public TournamentRuleResponse update(int year, int id, TournamentRuleRequest req) {
         tournaments.lock(year, id);
-        if (req.bestOf() == null || !Set.of(3, 5, 7).contains(req.bestOf())) {
-            throw new ApiException(ErrorCode.VALIDATION_ERROR, "bestOf는 3, 5, 7 중 하나여야 합니다.");
+        if (req.bestOf() == null || !Set.of(3, 5, 7, 8, 9).contains(req.bestOf())) {
+            throw new ApiException(ErrorCode.VALIDATION_ERROR, "bestOf는 3, 5, 7, 8, 9 중 하나여야 합니다.");
         }
         TournamentRule rule = repository.findById(new TournamentId(year, id)).orElseGet(() -> {
             TournamentRule created = new TournamentRule();

@@ -23,6 +23,7 @@ public record StandingsResponse(
         String displayName,
         int played,
         int wins,
+        int draws,
         int losses,
         int setsWon,
         int setsLost,

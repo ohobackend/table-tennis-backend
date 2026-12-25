@@ -99,6 +99,9 @@ public class CompetitionStandingsService {
             } else if (m.getWinnerSide() == WinnerSide.SIDE_B) {
                 b.wins++;
                 a.losses++;
+            } else if (m.getWinnerSide() == WinnerSide.DRAW) {
+                a.draws++;
+                b.draws++;
             }
             a.setsWon += aSets;
             a.setsLost += bSets;
@@ -121,17 +124,17 @@ public class CompetitionStandingsService {
 
         boolean finalized = "Y".equals(g.getIsFinalized());
 
-        // Group entries by total wins descending
-        TreeMap<Integer, List<EntryStats>> byWins = new TreeMap<>(Comparator.reverseOrder());
+        // Group entries by league points (win=2, draw=1, loss=0) descending
+        TreeMap<Integer, List<EntryStats>> byLeaguePoints = new TreeMap<>(Comparator.reverseOrder());
         for (EntryStats s : statsMap.values()) {
-            byWins.computeIfAbsent(s.wins, k -> new ArrayList<>()).add(s);
+            byLeaguePoints.computeIfAbsent(s.wins * 2 + s.draws, k -> new ArrayList<>()).add(s);
         }
 
         List<RankedEntry> ranked = new ArrayList<>(entries.size());
         int currentRank = 1;
         boolean anyUnresolvedTie = false;
 
-        for (List<EntryStats> bucket : byWins.values()) {
+        for (List<EntryStats> bucket : byLeaguePoints.values()) {
             if (bucket.size() == 1) {
                 EntryStats only = bucket.get(0);
                 int r = (finalized && only.savedGroupRank != null) ? only.savedGroupRank : currentRank;
@@ -144,14 +147,15 @@ public class CompetitionStandingsService {
             List<Match> subMatches = completedMatches.stream()
                 .filter(m -> bucketIds.contains(m.getSideAEntryId()) && bucketIds.contains(m.getSideBEntryId()))
                 .toList();
+            boolean allOverallHavePoints = bucket.stream().allMatch(s -> s.played > 0 && !s.missingSetPoints);
 
             if (subMatches.isEmpty()) {
-                // Provisional fallback: compare overall set ratio, then overall point ratio if all played matches have points
-                boolean allHavePoints = bucket.stream().allMatch(s -> s.played > 0 && !s.missingSetPoints);
                 Comparator<EntryStats> provisionalCmp = (x, y) -> {
+                    int wCmp = Integer.compare(y.wins, x.wins);
+                    if (wCmp != 0) return wCmp;
                     int sr = compareRatio(x.setsWon, x.setsLost, y.setsWon, y.setsLost);
-                    if (sr != 0) return -sr; // descending
-                    if (allHavePoints) {
+                    if (sr != 0) return -sr;
+                    if (allOverallHavePoints) {
                         int pr = compareRatio(x.pointsWon, x.pointsLost, y.pointsWon, y.pointsLost);
                         if (pr != 0) return -pr;
                     }
@@ -180,6 +184,10 @@ public class CompetitionStandingsService {
                     SubStats sb = subMap.get(m.getSideBEntryId());
                     if (m.getWinnerSide() == WinnerSide.SIDE_A) sa.wins++;
                     else if (m.getWinnerSide() == WinnerSide.SIDE_B) sb.wins++;
+                    else if (m.getWinnerSide() == WinnerSide.DRAW) {
+                        sa.draws++;
+                        sb.draws++;
+                    }
                     int aSets = Objects.requireNonNullElse(m.getSideASets(), 0);
                     int bSets = Objects.requireNonNullElse(m.getSideBSets(), 0);
                     sa.setsWon += aSets;
@@ -198,17 +206,26 @@ public class CompetitionStandingsService {
                         }
                     }
                 }
-                final boolean usePoints = allSubHavePoints;
+                final boolean useSubPoints = allSubHavePoints;
                 Comparator<EntryStats> tieCmp = (x, y) -> {
                     SubStats sx = subMap.get(x.entryId);
                     SubStats sy = subMap.get(y.entryId);
+                    int subPtsCmp = Integer.compare(sy.wins * 2 + sy.draws, sx.wins * 2 + sx.draws);
+                    if (subPtsCmp != 0) return subPtsCmp;
                     int wCmp = Integer.compare(sy.wins, sx.wins);
                     if (wCmp != 0) return wCmp;
                     int sr = compareRatio(sx.setsWon, sx.setsLost, sy.setsWon, sy.setsLost);
                     if (sr != 0) return -sr;
-                    if (usePoints) {
+                    if (useSubPoints) {
                         int pr = compareRatio(sx.pointsWon, sx.pointsLost, sy.pointsWon, sy.pointsLost);
                         if (pr != 0) return -pr;
+                    }
+                    // Fallback when head-to-head ended in draw (e.g. 4:4 in 3+ team group): overall set ratio & point ratio
+                    int overallSr = compareRatio(x.setsWon, x.setsLost, y.setsWon, y.setsLost);
+                    if (overallSr != 0) return -overallSr;
+                    if (allOverallHavePoints) {
+                        int overallPr = compareRatio(x.pointsWon, x.pointsLost, y.pointsWon, y.pointsLost);
+                        if (overallPr != 0) return -overallPr;
                     }
                     return 0;
                 };
@@ -258,6 +275,7 @@ public class CompetitionStandingsService {
                 s.displayName,
                 s.played,
                 s.wins,
+                s.draws,
                 s.losses,
                 s.setsWon,
                 s.setsLost,
@@ -276,10 +294,6 @@ public class CompetitionStandingsService {
         );
     }
 
-    /**
-     * Exact comparison of (won1 / lost1) vs (won2 / lost2):
-     * returns > 0 if ratio1 > ratio2, < 0 if ratio1 < ratio2, 0 if equal.
-     */
     public static int compareRatio(int won1, int lost1, int won2, int lost2) {
         if (won1 == 0 && lost1 == 0 && won2 == 0 && lost2 == 0) return 0;
         if (lost1 == 0 && won1 > 0) {
@@ -289,10 +303,10 @@ public class CompetitionStandingsService {
         if (lost2 == 0 && won2 > 0) {
             return -1;
         }
-        if (lost1 == 0) { // won1 == 0, lost1 == 0 -> treat as 0
+        if (lost1 == 0) {
             return won2 > 0 ? -1 : 0;
         }
-        if (lost2 == 0) { // won2 == 0, lost2 == 0 -> treat as 0
+        if (lost2 == 0) {
             return won1 > 0 ? 1 : 0;
         }
         return Long.compare((long) won1 * lost2, (long) won2 * lost1);
@@ -304,6 +318,7 @@ public class CompetitionStandingsService {
         final Integer savedGroupRank;
         int played;
         int wins;
+        int draws;
         int losses;
         int setsWon;
         int setsLost;
@@ -320,6 +335,7 @@ public class CompetitionStandingsService {
 
     private static class SubStats {
         int wins;
+        int draws;
         int setsWon;
         int setsLost;
         int pointsWon;

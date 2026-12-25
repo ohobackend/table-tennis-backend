@@ -131,6 +131,7 @@ public class TournamentBackupService {
                 c.getDrawBestOf(),
                 c.getDrawTableCount(),
                 c.getDrawSpreadSameClub(),
+                Boolean.TRUE.equals(c.getDrawPlayAllSets()),
                 Boolean.TRUE.equals(c.getAwardsConfirmed())
             ));
 
@@ -367,6 +368,7 @@ public class TournamentBackupService {
             c.setDrawBestOf(cs.drawBestOf());
             c.setDrawTableCount(cs.drawTableCount());
             c.setDrawSpreadSameClub(cs.drawSpreadSameClub());
+            c.setDrawPlayAllSets(Boolean.TRUE.equals(cs.drawPlayAllSets()));
             c.setAwardsConfirmed(cs.awardsConfirmed());
             competitionRepository.saveAndFlush(c);
             if (cs.competitionId() != null) {

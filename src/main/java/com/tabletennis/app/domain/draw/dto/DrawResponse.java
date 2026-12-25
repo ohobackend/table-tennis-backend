@@ -27,7 +27,8 @@ public record DrawResponse(
         Integer qualifyPerGroup,
         Integer bestOf,
         Integer tableCount,
-        boolean spreadSameClub
+        boolean spreadSameClub,
+        boolean playAllSets
     ) {}
 
     @JsonInclude(JsonInclude.Include.ALWAYS)

@@ -1,5 +1,6 @@
 package com.tabletennis.app.domain.draw.dto;
 
+import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotEmpty;
@@ -23,8 +24,9 @@ public record DrawGenerateRequest(
     @Max(value = 64, message = "qualifyPerGroup은 64 이하여야 합니다.")
     Integer qualifyPerGroup,
 
-    @Min(value = 3, message = "bestOf는 3, 5, 7 중 하나여야 합니다.")
-    @Max(value = 7, message = "bestOf는 3, 5, 7 중 하나여야 합니다.")
+    @Min(value = 3, message = "bestOf는 3, 5, 7, 8, 9 중 하나여야 합니다.")
+    @Max(value = 9, message = "bestOf는 3, 5, 7, 8, 9 중 하나여야 합니다.")
+    @Schema(allowableValues = {"3", "5", "7", "8", "9"})
     Integer bestOf,
 
     @Min(value = 1, message = "tableCount는 1 이상이어야 합니다.")
@@ -32,6 +34,8 @@ public record DrawGenerateRequest(
     Integer tableCount,
 
     Boolean spreadSameClub,
+    @Schema(defaultValue = "false", description = "과반 승리 후에도 모든 세트 진행")
+    Boolean playAllSets,
     Boolean regenerate,
     Boolean force,
     List<@NotEmpty(message = "수동 편성 팀에는 최소 1명 이상이 포함되어야 합니다.") List<@NotNull @Positive Long>> manualTeams

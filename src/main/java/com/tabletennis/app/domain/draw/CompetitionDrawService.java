@@ -143,7 +143,8 @@ public class CompetitionDrawService {
             c.getDrawQualifyPerGroup() != null ? c.getDrawQualifyPerGroup() : 2,
             c.getDrawBestOf() != null ? c.getDrawBestOf() : 5,
             c.getDrawTableCount() != null ? c.getDrawTableCount() : 2,
-            c.getDrawSpreadSameClub() == null || c.getDrawSpreadSameClub()
+            c.getDrawSpreadSameClub() == null || c.getDrawSpreadSameClub(),
+            Boolean.TRUE.equals(c.getDrawPlayAllSets())
         );
 
         return new DrawResponse(
@@ -168,12 +169,13 @@ public class CompetitionDrawService {
 
         String format = (req != null && req.format() != null) ? req.format() : "GROUP_THEN_KNOCKOUT";
         int bestOf = (req != null && req.bestOf() != null) ? req.bestOf() : 5;
-        if (!Set.of(3, 5, 7).contains(bestOf)) {
-            throw new ApiException(ErrorCode.VALIDATION_ERROR, "bestOf는 3, 5, 7 중 하나여야 합니다.");
+        if (!Set.of(3, 5, 7, 8, 9).contains(bestOf)) {
+            throw new ApiException(ErrorCode.VALIDATION_ERROR, "bestOf는 3, 5, 7, 8, 9 중 하나여야 합니다.");
         }
         int tableCount = (req != null && req.tableCount() != null) ? req.tableCount() : 2;
         int qualifyPerGroup = (req != null && req.qualifyPerGroup() != null) ? req.qualifyPerGroup() : 2;
         boolean spreadSameClub = (req == null || req.spreadSameClub() == null) || req.spreadSameClub();
+        boolean playAllSets = req != null && Boolean.TRUE.equals(req.playAllSets());
         boolean regenerate = (req == null || req.regenerate() == null) || req.regenerate();
         boolean force = req != null && Boolean.TRUE.equals(req.force());
         List<List<Long>> manualTeamsReq = (req != null && req.manualTeams() != null && !req.manualTeams().isEmpty())
@@ -413,6 +415,7 @@ public class CompetitionDrawService {
         c.setDrawBestOf(bestOf);
         c.setDrawTableCount(tableCount);
         c.setDrawSpreadSameClub(spreadSameClub);
+        c.setDrawPlayAllSets(playAllSets);
         c.setHasGroups(useGroups ? "Y" : "N");
         c.setStatus(Status.IN_PROGRESS);
         competitionRepository.saveAndFlush(c);
@@ -438,6 +441,7 @@ public class CompetitionDrawService {
         c.setDrawBestOf(null);
         c.setDrawTableCount(null);
         c.setDrawSpreadSameClub(null);
+        c.setDrawPlayAllSets(false);
         c.setStatus(Status.SCHEDULED);
         competitionRepository.saveAndFlush(c);
     }

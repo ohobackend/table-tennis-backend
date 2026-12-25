@@ -4,6 +4,7 @@ import com.tabletennis.app.common.exception.*;
 import com.tabletennis.app.common.util.*;
 import com.tabletennis.app.domain.audit.AuditLogService;
 import com.tabletennis.app.domain.competition.*;
+import com.tabletennis.app.domain.draw.CompetitionDrawService;
 import com.tabletennis.app.domain.group.GroupRankingService;
 import com.tabletennis.app.domain.match.*;
 import com.tabletennis.app.domain.match.dto.MatchResponse;
@@ -24,6 +25,7 @@ public class SetScoreService {
     private static final ZoneId SEOUL = ZoneId.of("Asia/Seoul");
 
     private final MatchAdvancementService advancement;
+    private final CompetitionDrawService drawService;
     private final SetScoreRepository repository;
     private final MatchService matches;
     private final CompetitionRepository competitions;
@@ -36,24 +38,33 @@ public class SetScoreService {
 
     @jakarta.annotation.PostConstruct
     void validateConfig() {
-        if (defaultSetsToWin < 2 || defaultSetsToWin > 4)
-            throw new IllegalArgumentException("match.sets-to-win must be 2, 3, or 4");
+        if (defaultSetsToWin < 2 || defaultSetsToWin > 5)
+            throw new IllegalArgumentException("match.sets-to-win must be between 2 and 5");
     }
 
-    private record RuleConfig(int bestOf, int setsToWin, int targetScore, boolean deuceEnabled, Competition competition) {}
+    private record RuleConfig(
+        int bestOf,
+
+        int targetScore,
+        boolean deuceEnabled,
+        boolean fullSetAllowed,
+        Competition competition
+    ) {}
 
     private RuleConfig resolveRule(Match m) {
         Competition c = competitions.findById(m.getCompetitionId())
             .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND));
-        return ruleRepository.findById(new TournamentId(c.getTournamentYear(), c.getTournamentId()))
-            .map(r -> new RuleConfig(
-                r.getBestOf(),
-                (r.getBestOf() / 2) + 1,
-                r.getTargetScore(),
-                Boolean.TRUE.equals(r.getDeuceEnabled()),
-                c
-            ))
-            .orElseGet(() -> new RuleConfig(defaultSetsToWin * 2 - 1, defaultSetsToWin, 11, true, c));
+        var optRule = ruleRepository.findById(new TournamentId(c.getTournamentYear(), c.getTournamentId()));
+        int bestOf = m.getBestOf() != null ? m.getBestOf()
+            : (c.getDrawBestOf() != null ? c.getDrawBestOf()
+                : optRule.map(TournamentRule::getBestOf).orElse(defaultSetsToWin * 2 - 1));
+        int targetScore = optRule.map(TournamentRule::getTargetScore).orElse(11);
+        boolean deuceEnabled = optRule.map(r -> Boolean.TRUE.equals(r.getDeuceEnabled())).orElse(true);
+        boolean fullSetAllowed = Boolean.TRUE.equals(c.getDrawPlayAllSets())
+            || c.getMatchFormat() == MatchFormat.TEAM
+            || "TEAM".equals(c.getEventType())
+            || bestOf == 8;
+        return new RuleConfig(bestOf, targetScore, deuceEnabled, fullSetAllowed, c);
     }
 
     public List<SetScore> list(int matchId) {
@@ -88,17 +99,20 @@ public class SetScoreService {
 
     @Transactional
     public MatchResponse add(int matchId, Batch r) {
+        if (r == null || r.sets() == null || r.sets().isEmpty()) {
+            throw new ApiException(ErrorCode.VALIDATION_ERROR, "최소 1개 이상의 세트를 입력해야 합니다.");
+        }
         Match m = matches.lock(matchId);
         editable(m);
         if (m.getStatus() == Status.COMPLETED)
             throw new ApiException(ErrorCode.CONFLICT, "완료된 경기에는 세트를 추가할 수 없습니다.");
         RuleConfig rule = resolveRule(m);
+
         Set<Integer> numbers = new HashSet<>();
         for (var s : scores(matchId)) numbers.add(s.getSetNumber());
         for (Score s : r.sets()) {
-            if (s.setNumber() > rule.bestOf()) {
-                throw new ApiException(ErrorCode.VALIDATION_ERROR,
-                    "세트 번호는 최대 " + rule.bestOf() + "전제 범위를 초과할 수 없습니다.");
+            if (s.setNumber() < 1 || s.setNumber() > 9) {
+                throw new ApiException(ErrorCode.VALIDATION_ERROR, "세트 번호는 1~9 범위여야 합니다.");
             }
             if (!numbers.add(s.setNumber()))
                 throw new ApiException(ErrorCode.CONFLICT, "이미 등록된 세트 번호입니다.");
@@ -130,10 +144,6 @@ public class SetScoreService {
         }
 
         RuleConfig rule = resolveRule(m);
-        if (r.setNumber() > rule.bestOf()) {
-            throw new ApiException(ErrorCode.VALIDATION_ERROR,
-                "세트 번호는 최대 " + rule.bestOf() + "전제 범위를 초과할 수 없습니다.");
-        }
         points(r.sideAPoint(), r.sideBPoint(), rule);
 
         String beforeVal = "set=" + e.getSetNumber() + " (" + e.getSideAPoint() + ":" + e.getSideBPoint() + "), winner=" + m.getWinnerSide();
@@ -176,23 +186,59 @@ public class SetScoreService {
 
     private void recalculate(Match m, RuleConfig rule) {
         WinnerSide previous = m.getWinnerSide();
-        var lineup = advancement.lineup(m.getMatchId());
-        if (lineup.stream().map(MatchParticipant::getSide).distinct().count() != 2)
-            throw new ApiException(ErrorCode.CONFLICT, "Both sides must be assigned before scoring.");
+        boolean isEntryMatch = m.getSideAEntryId() != null || m.getSideBEntryId() != null;
+        if (isEntryMatch) {
+            if (m.getSideAEntryId() == null || m.getSideBEntryId() == null) {
+                throw new ApiException(ErrorCode.CONFLICT, "Both sides must be assigned before scoring.");
+            }
+        } else {
+            var lineup = advancement.lineup(m.getMatchId());
+            if (lineup.stream().map(MatchParticipant::getSide).distinct().count() != 2)
+                throw new ApiException(ErrorCode.CONFLICT, "Both sides must be assigned before scoring.");
+        }
+
+        List<SetScore> allScores = scores(m.getMatchId());
+        if (allScores.size() > 9) {
+            throw new ApiException(ErrorCode.VALIDATION_ERROR, "세트는 최대 9개까지 입력할 수 있습니다.");
+        }
+
+        int effectiveBestOf = rule.bestOf();
+        if (allScores.size() > effectiveBestOf && allScores.size() >= 7) {
+            effectiveBestOf = allScores.size();
+            m.setBestOf(effectiveBestOf);
+        }
+        if (allScores.size() > effectiveBestOf) {
+            throw new ApiException(ErrorCode.VALIDATION_ERROR, "설정된 세트 수를 초과했습니다.");
+        }
+        boolean allowPostMajority = rule.fullSetAllowed() || allScores.size() >= 7;
+        int setsToWin = effectiveBestOf / 2 + 1;
         int a = 0, b = 0, number = 1;
-        int setsToWin = rule.setsToWin();
-        for (SetScore s : scores(m.getMatchId())) {
-            if (s.getSetNumber() != number++ || a == setsToWin || b == setsToWin)
+        for (SetScore s : allScores) {
+            if (s.getSetNumber() != number++ || (!allowPostMajority && (a == setsToWin || b == setsToWin))) {
                 throw new ApiException(ErrorCode.VALIDATION_ERROR, "세트 순서가 누락되었거나 승부 종료 후 세트가 있습니다.");
+            }
             points(s.getSideAPoint(), s.getSideBPoint(), rule);
             if (s.getSideAPoint() > s.getSideBPoint()) a++;
             else b++;
         }
+
         m.setSideASets(a);
         m.setSideBSets(b);
         m.setTotalSets(a + b);
-        if (a == setsToWin || b == setsToWin) {
-            m.setWinnerSide(a > b ? WinnerSide.SIDE_A : WinnerSide.SIDE_B);
+
+        boolean fullSetsPlayed = (a + b) == effectiveBestOf;
+        boolean earlyClinch = !rule.fullSetAllowed() && effectiveBestOf != 8 && (a >= setsToWin || b >= setsToWin);
+
+        if (fullSetsPlayed || earlyClinch) {
+            if (a == b) {
+                String resolvedStage = m.getStage() != null ? m.getStage() : (m.getGroupId() != null ? "GROUP" : "KNOCKOUT");
+                if (a != 4 || !"GROUP".equals(resolvedStage)) {
+                    throw new ApiException(ErrorCode.VALIDATION_ERROR, "본선(토너먼트) 경기에서는 무승부(4:4) 결과를 저장할 수 없습니다.");
+                }
+                m.setWinnerSide(WinnerSide.DRAW);
+            } else {
+                m.setWinnerSide(a > b ? WinnerSide.SIDE_A : WinnerSide.SIDE_B);
+            }
             m.setStatus(Status.COMPLETED);
             OffsetDateTime now = OffsetDateTime.now(SEOUL);
             if (m.getCompletedAt() == null) m.setCompletedAt(now);
@@ -203,7 +249,17 @@ public class SetScoreService {
             m.setEndedAt(null);
             m.setStatus(a + b == 0 ? Status.SCHEDULED : Status.IN_PROGRESS);
         }
-        advancement.checkResultChange(m, previous);
-        if (advancement.finished(m)) advancement.advance(m);
+
+        if (isEntryMatch) {
+            if (m.getStatus() == Status.COMPLETED && (m.getWinnerSide() == WinnerSide.SIDE_A || m.getWinnerSide() == WinnerSide.SIDE_B)) {
+                Long winningEntryId = m.getWinnerSide() == WinnerSide.SIDE_A ? m.getSideAEntryId() : m.getSideBEntryId();
+                drawService.advanceEntryWinner(m, winningEntryId);
+            }
+        } else {
+            advancement.checkResultChange(m, previous);
+            if (advancement.finished(m) && m.getWinnerSide() != WinnerSide.DRAW) {
+                advancement.advance(m);
+            }
+        }
     }
 }

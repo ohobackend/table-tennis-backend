@@ -12,7 +12,7 @@ import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 import java.util.List;
 
-@Tag(name = "SetScore", description = "경기 세트 점수 입력/수정 및 확정 API (최대 7전제 지원)")
+@Tag(name = "SetScore", description = "경기 세트 점수 입력/수정 및 확정 API (최대 9세트 지원)")
 @RestController
 @RequestMapping("/api/v1/matches/{matchId}")
 @RequiredArgsConstructor

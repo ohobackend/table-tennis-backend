@@ -65,21 +65,24 @@ public class MatchResultService {
             }
         }
 
-        int bestOf = m.getBestOf() != null ? m.getBestOf()
+        int configuredBestOf = m.getBestOf() != null ? m.getBestOf()
             : (c.getDrawBestOf() != null ? c.getDrawBestOf()
                 : ruleRepository.findById(new TournamentId(c.getTournamentYear(), c.getTournamentId()))
                     .map(r -> r.getBestOf())
                     .orElse(defaultSetsToWin * 2 - 1));
-        int setsToWin = (bestOf / 2) + 1;
+        boolean playAllSets = Boolean.TRUE.equals(c.getDrawPlayAllSets())
+            || c.getMatchFormat() == MatchFormat.TEAM
+            || "TEAM".equals(c.getEventType());
+        String resolvedStage = m.getStage() != null ? m.getStage() : (m.getGroupId() != null ? "GROUP" : "KNOCKOUT");
+        boolean isGroupStage = "GROUP".equals(resolvedStage);
 
+        if (request.sideASets() == null || request.sideBSets() == null) {
+            throw new ApiException(ErrorCode.VALIDATION_ERROR, "sideASets와 sideBSets는 필수입니다.");
+        }
         int aSets = request.sideASets();
         int bSets = request.sideBSets();
-        int maxSets = Math.max(aSets, bSets);
-        int minSets = Math.min(aSets, bSets);
-        if (maxSets != setsToWin || minSets < 0 || minSets >= setsToWin) {
-            throw new ApiException(ErrorCode.VALIDATION_ERROR,
-                bestOf + "전 " + setsToWin + "선승 경기에서는 승자가 정확히 " + setsToWin + "세트, 패자가 0~" + (setsToWin - 1) + "세트여야 합니다.");
-        }
+        MatchSetResult format = MatchSetResult.validate(aSets, bSets, configuredBestOf, playAllSets, isGroupStage);
+        int effectiveSetsToWin = (format.effectiveBestOf() / 2) + 1;
 
         int targetScore = 11;
         boolean deuceEnabled = true;
@@ -111,7 +114,7 @@ public class MatchResultService {
                 if (item.setNumber() != i + 1) {
                     throw new ApiException(ErrorCode.VALIDATION_ERROR, "세트 번호는 1번부터 연속으로 입력되어야 합니다.");
                 }
-                if (countedA == setsToWin || countedB == setsToWin) {
+                if (!format.allowPostMajoritySets() && (countedA == effectiveSetsToWin || countedB == effectiveSetsToWin)) {
                     throw new ApiException(ErrorCode.VALIDATION_ERROR, "이미 승부가 결정된 이후의 세트가 포함되어 있습니다.");
                 }
                 validateSetPoints(item.sideAPoint(), item.sideBPoint(), targetScore, deuceEnabled);
@@ -134,9 +137,12 @@ public class MatchResultService {
         }
 
         WinnerSide previousWinner = m.getWinnerSide();
-        WinnerSide newWinner = aSets > bSets ? WinnerSide.SIDE_A : WinnerSide.SIDE_B;
+        WinnerSide newWinner = format.winnerSide();
         OffsetDateTime now = OffsetDateTime.now(SEOUL);
 
+        if (m.getBestOf() == null || m.getBestOf() != format.effectiveBestOf()) {
+            m.setBestOf(format.effectiveBestOf());
+        }
         m.setSideASets(aSets);
         m.setSideBSets(bSets);
         m.setTotalSets(aSets + bSets);
@@ -149,15 +155,18 @@ public class MatchResultService {
         matchRepository.saveAndFlush(m);
 
         if (isEntryMatch) {
-            Long winningEntryId = newWinner == WinnerSide.SIDE_A ? m.getSideAEntryId() : m.getSideBEntryId();
-            drawService.advanceEntryWinner(m, winningEntryId);
-            if (("GROUP".equals(m.getStage()) || m.getGroupId() != null)
-                && "GROUP_THEN_KNOCKOUT".equals(c.getDrawFormat())) {
+            if (newWinner == WinnerSide.SIDE_A || newWinner == WinnerSide.SIDE_B) {
+                Long winningEntryId = newWinner == WinnerSide.SIDE_A ? m.getSideAEntryId() : m.getSideBEntryId();
+                drawService.advanceEntryWinner(m, winningEntryId);
+            }
+            if (isGroupStage && "GROUP_THEN_KNOCKOUT".equals(c.getDrawFormat())) {
                 tryPopulateKnockoutFromCompletedGroups(c);
             }
         } else {
             advancementService.checkResultChange(m, previousWinner);
-            advancementService.advance(m);
+            if (newWinner != WinnerSide.DRAW) {
+                advancementService.advance(m);
+            }
         }
 
         updateCompetitionStatus(c);
@@ -197,7 +206,6 @@ public class MatchResultService {
             .toList();
         if (knockoutMatches.isEmpty()) return;
 
-        // Only auto-seed if no real knockout match has started or completed yet
         boolean anyKnockoutPlayed = knockoutMatches.stream()
             .anyMatch(m -> !"Y".equals(m.getIsBye()) && m.getStatus() != Status.SCHEDULED);
         if (anyKnockoutPlayed) return;
@@ -208,16 +216,14 @@ public class MatchResultService {
             .map(standingsService::computeGroupStanding)
             .toList();
 
-        // Check if any group has unresolved ties affecting qualification
         for (StandingsResponse.GroupStanding gs : groupStandings) {
             if (gs.rows().size() > qualifyPerGroup) {
                 int cutRank = gs.rows().get(qualifyPerGroup - 1).rank();
                 int nextRank = gs.rows().get(qualifyPerGroup).rank();
-                if (cutRank == nextRank) return; // Unresolved tie at boundary
+                if (cutRank == nextRank) return;
             }
         }
 
-        // Build seed order: rank 1 across groups, then rank 2 across groups (rotated for odd G so same group won't meet in R1)
         List<Long> orderedSeeds = new ArrayList<>();
         int gCount = groupStandings.size();
         for (int placeIdx = 0; placeIdx < qualifyPerGroup; placeIdx++) {
@@ -231,7 +237,6 @@ public class MatchResultService {
         }
         if (orderedSeeds.size() < 2) return;
 
-        // Reset round 1 knockout slots before seeding
         for (Match km : knockoutMatches) {
             km.setSideAEntryId(null);
             km.setSideBEntryId(null);

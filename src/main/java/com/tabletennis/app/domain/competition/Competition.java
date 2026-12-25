@@ -53,6 +53,8 @@ public class Competition {
     private Integer drawTableCount;
     @Column(name = "draw_spread_same_club")
     private Boolean drawSpreadSameClub;
+    @Column(name = "draw_play_all_sets", nullable = false)
+    private Boolean drawPlayAllSets = false;
     @Column(name = "awards_confirmed", nullable = false)
     private Boolean awardsConfirmed = false;
     @com.fasterxml.jackson.annotation.JsonIgnore

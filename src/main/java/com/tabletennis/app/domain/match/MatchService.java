@@ -109,6 +109,7 @@ public class MatchService {
         String winnerName = null;
         if (m.getWinnerSide() == WinnerSide.SIDE_A) winnerName = sideAName;
         else if (m.getWinnerSide() == WinnerSide.SIDE_B) winnerName = sideBName;
+        else if (m.getWinnerSide() == WinnerSide.DRAW) winnerName = "무승부";
 
         return mapper.response(m, resolvedStage, groupName, resolvedBestOf, sideAName, sideBName, winnerName, mps, matchSets);
     }
@@ -445,27 +446,26 @@ public class MatchService {
             if (current != Status.IN_PROGRESS) {
                 throw new ApiException(ErrorCode.VALIDATION_ERROR, "완료(COMPLETED) 상태는 진행 중(IN_PROGRESS) 상태에서만 전이 가능합니다.");
             }
-            int setsToWin = resolveSetsToWin(c);
+
             var matchSets = sets.findAll(Queries.eq("matchId", id), Sort.by("setNumber"));
             int aWins = 0, bWins = 0;
             for (var s : matchSets) {
                 if (s.getSideAPoint() > s.getSideBPoint()) aWins++;
                 else if (s.getSideBPoint() > s.getSideAPoint()) bWins++;
             }
-            boolean hasValidWinner = (m.getWinnerSide() == WinnerSide.SIDE_A || m.getWinnerSide() == WinnerSide.SIDE_B)
-                || (aWins == setsToWin || bWins == setsToWin);
-            boolean hasValidScore = !matchSets.isEmpty() && (aWins == setsToWin || bWins == setsToWin);
-            if (!hasValidWinner || !hasValidScore) {
-                throw new ApiException(ErrorCode.VALIDATION_ERROR, "경기를 완료하려면 유효한 승자 및 세트 스코어가 필요합니다.");
-            }
+            boolean group = m.getStage() == null ? m.getGroupId() != null : "GROUP".equals(m.getStage());
+            boolean playAll = Boolean.TRUE.equals(c.getDrawPlayAllSets())
+                || c.getMatchFormat() == MatchFormat.TEAM || "TEAM".equals(c.getEventType());
+            MatchSetResult result = MatchSetResult.validate(aWins, bWins, resolveBestOf(m), playAll, group);
+            m.setBestOf(result.effectiveBestOf());
             m.setSideASets(aWins);
             m.setSideBSets(bWins);
             m.setTotalSets(aWins + bWins);
-            m.setWinnerSide(aWins > bWins ? WinnerSide.SIDE_A : WinnerSide.SIDE_B);
+            m.setWinnerSide(result.winnerSide());
             m.setStatus(Status.COMPLETED);
             m.setEndedAt(now);
             if (m.getCompletedAt() == null) m.setCompletedAt(now);
-            advancement.advance(m);
+            if (result.winnerSide() != WinnerSide.DRAW) advancement.advance(m);
         } else {
             throw new ApiException(ErrorCode.VALIDATION_ERROR, "허용되지 않는 상태 전이입니다: " + current + " -> " + target);
         }
@@ -480,11 +480,5 @@ public class MatchService {
             request.reason()
         );
         return response(m);
-    }
-
-    private int resolveSetsToWin(Competition c) {
-        return ruleRepository.findById(new TournamentId(c.getTournamentYear(), c.getTournamentId()))
-            .map(r -> (r.getBestOf() / 2) + 1)
-            .orElse(defaultSetsToWin);
     }
 }
