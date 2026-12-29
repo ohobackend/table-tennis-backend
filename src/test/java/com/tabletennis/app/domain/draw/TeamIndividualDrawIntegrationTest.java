@@ -215,15 +215,8 @@ class TeamIndividualDrawIntegrationTest extends ApiIntegrationTest {
             ))))
             .andExpect(status().isConflict());
 
-        // 5. Reset with force=true -> deletes AUTO teams & matches, preserves 6 MANUAL individuals
+        // 5. Reset with force=true -> still blocked (409) when group match record exists
         mvc.perform(delete("/api/v1/competitions/" + compId + "/draw?force=true").with(admin()))
-            .andExpect(status().isOk());
-
-        mvc.perform(get("/api/v1/competitions/" + compId + "/entries?teamGenerationType=AUTO"))
-            .andExpect(status().isOk())
-            .andExpect(jsonPath("$.data.length()").value(0));
-        mvc.perform(get("/api/v1/competitions/" + compId + "/entries?teamGenerationType=MANUAL"))
-            .andExpect(status().isOk())
-            .andExpect(jsonPath("$.data.length()").value(6));
+            .andExpect(status().isConflict());
     }
 }

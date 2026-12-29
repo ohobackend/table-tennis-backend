@@ -454,12 +454,11 @@ class AgotExtensionIntegrationTest extends ApiIntegrationTest {
             .andExpect(jsonPath("$.data.completedMatches").value(5))
             .andExpect(jsonPath("$.data.progressRate").value(100.0));
 
-        // Reset original competition draw with force=true, then restore mode=overwrite to bring everything back
+        // Reset original competition draw with force=true -> blocked (409) because group match records exist
         mvc.perform(delete("/api/v1/competitions/" + cid + "/draw?force=true").with(admin()))
-            .andExpect(status().isOk());
-        mvc.perform(get(tp + "/summary"))
-            .andExpect(jsonPath("$.data.totalMatches").value(0));
+            .andExpect(status().isConflict());
 
+        // Restore mode=overwrite brings everything back cleanly
         mvc.perform(body(post("/api/v1/tournaments/restore?mode=overwrite").with(admin()), backupPayload))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.data.mode").value("overwrite"))
