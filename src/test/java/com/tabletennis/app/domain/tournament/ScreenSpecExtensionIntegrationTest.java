@@ -215,7 +215,12 @@ class ScreenSpecExtensionIntegrationTest extends ApiIntegrationTest {
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.meta.total").value(2))
             .andExpect(jsonPath("$.data[0].action").value("GROUP_MOVE_PARTICIPANT"))
-            .andExpect(jsonPath("$.data[0].reason").value("밸런스 조정"));
+            .andExpect(jsonPath("$.data[0].target").value("user:" + movingUser))
+            .andExpect(jsonPath("$.data[0].targetLabel").isNotEmpty())
+            .andExpect(jsonPath("$.data[0].reason").value("밸런스 조정"))
+            .andExpect(jsonPath("$.data[1].action").value("GROUP_AUTO_ASSIGN"))
+            .andExpect(jsonPath("$.data[1].target").value("competition:" + cid))
+            .andExpect(jsonPath("$.data[1].targetLabel").value(c.path("competitionName").asText()));
     }
 
     @Test
