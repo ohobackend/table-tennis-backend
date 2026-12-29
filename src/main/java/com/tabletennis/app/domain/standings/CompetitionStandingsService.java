@@ -230,21 +230,27 @@ public class CompetitionStandingsService {
                     return 0;
                 };
                 bucket.sort(tieCmp.thenComparingLong(s -> s.entryId));
+                List<HeadToHeadTieBreakHelper.DirectMatch> directSubMatches = subMatches.stream()
+                    .map(m -> new HeadToHeadTieBreakHelper.DirectMatch(m.getSideAEntryId(), m.getSideBEntryId(), m.getWinnerSide()))
+                    .toList();
+                var resolved = HeadToHeadTieBreakHelper.resolve(
+                    bucket,
+                    currentRank,
+                    s -> s.entryId,
+                    s -> new HeadToHeadTieBreakHelper.OverallRecord(s.wins, s.losses, s.draws, s.setsWon, s.setsLost),
+                    directSubMatches,
+                    tieCmp,
+                    Comparator.comparingLong(s -> s.entryId)
+                );
                 int expectedSubMatchCount = (bucket.size() * (bucket.size() - 1)) / 2;
                 boolean subComplete = subMatches.size() >= expectedSubMatchCount;
-                int bucketStartRank = currentRank;
-                for (int i = 0; i < bucket.size(); i++) {
-                    EntryStats cur = bucket.get(i);
-                    if (i > 0 && tieCmp.compare(bucket.get(i - 1), cur) != 0) {
-                        bucketStartRank = currentRank + i;
-                    }
-                    boolean tied = (i > 0 && tieCmp.compare(bucket.get(i - 1), cur) == 0)
-                        || (i + 1 < bucket.size() && tieCmp.compare(cur, bucket.get(i + 1)) == 0);
-                    if (tied && (allGroupMatchesCompleted || subComplete)) {
+                for (var item : resolved) {
+                    EntryStats cur = item.item();
+                    if (item.tied() && (allGroupMatchesCompleted || subComplete)) {
                         anyUnresolvedTie = true;
                     }
-                    int r = (finalized && cur.savedGroupRank != null) ? cur.savedGroupRank : bucketStartRank;
-                    ranked.add(new RankedEntry(cur, r, tied));
+                    int r = (finalized && cur.savedGroupRank != null) ? cur.savedGroupRank : item.rank();
+                    ranked.add(new RankedEntry(cur, r, item.tied()));
                 }
                 currentRank += bucket.size();
             }
@@ -320,6 +326,7 @@ public class CompetitionStandingsService {
         int wins;
         int draws;
         int losses;
+        int draws;
         int setsWon;
         int setsLost;
         int pointsWon;
