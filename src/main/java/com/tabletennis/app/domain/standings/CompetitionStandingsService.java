@@ -326,7 +326,6 @@ public class CompetitionStandingsService {
         int wins;
         int draws;
         int losses;
-        int draws;
         int setsWon;
         int setsLost;
         int pointsWon;

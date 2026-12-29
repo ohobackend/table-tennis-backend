@@ -70,9 +70,9 @@ class GroupRankingServiceUnitTest {
         StandingsResponse.GroupStanding standing = new StandingsResponse.GroupStanding(
             10, "A조", false, false,
             List.of(
-                new StandingsResponse.StandingRow(1, 13L, "13팀", 6, 3, 3, 22, 20, 1.10, "1.10", "CONFIRMED"),
-                new StandingsResponse.StandingRow(2, 1L, "1팀", 6, 3, 3, 22, 20, 1.10, "1.10", "CONFIRMED"),
-                new StandingsResponse.StandingRow(3, 5L, "5팀", 6, 3, 3, 21, 21, 1.00, "1.00", "CONFIRMED")
+                new StandingsResponse.StandingRow(1, 13L, "13팀", 6, 3, 0, 3, 22, 20, 1.10, "1.10", "CONFIRMED"),
+                new StandingsResponse.StandingRow(2, 1L, "1팀", 6, 3, 0, 3, 22, 20, 1.10, "1.10", "CONFIRMED"),
+                new StandingsResponse.StandingRow(3, 5L, "5팀", 6, 3, 0, 3, 21, 21, 1.00, "1.00", "CONFIRMED")
             )
         );
 
