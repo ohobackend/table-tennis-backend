@@ -7,6 +7,7 @@ import com.tabletennis.app.domain.competition.Competition;
 import com.tabletennis.app.domain.competition.CompetitionGuard;
 import com.tabletennis.app.domain.competition.CompetitionRepository;
 import com.tabletennis.app.domain.draw.dto.DrawGenerateRequest;
+import com.tabletennis.app.domain.draw.dto.DrawGroupsUpdateRequest;
 import com.tabletennis.app.domain.draw.dto.DrawResponse;
 import com.tabletennis.app.domain.entry.CompetitionEntry;
 import com.tabletennis.app.domain.entry.CompetitionEntryMember;
@@ -81,6 +82,23 @@ public class CompetitionDrawService {
         );
         if (statusOrScore) return true;
         List<Integer> matchIds = groupMatches.stream().map(Match::getMatchId).filter(Objects::nonNull).toList();
+        return !matchIds.isEmpty() && setScoreRepository.existsByMatchIdIn(matchIds);
+    }
+
+    private boolean hasKnockoutInProgress(List<Match> matches) {
+        List<Match> knockoutMatches = matches.stream()
+            .filter(m -> !"Y".equals(m.getIsBye()) && "KNOCKOUT".equals(resolveStage(m)))
+            .toList();
+        if (knockoutMatches.isEmpty()) return false;
+        boolean statusOrScore = knockoutMatches.stream().anyMatch(m ->
+            m.getStatus() == Status.CALLED
+                || m.getStatus() == Status.IN_PROGRESS
+                || m.getStatus() == Status.COMPLETED
+                || m.getStatus() == Status.WALKOVER
+                || hasMatchScoreOrWinner(m)
+        );
+        if (statusOrScore) return true;
+        List<Integer> matchIds = knockoutMatches.stream().map(Match::getMatchId).filter(Objects::nonNull).toList();
         return !matchIds.isEmpty() && setScoreRepository.existsByMatchIdIn(matchIds);
     }
 
@@ -447,6 +465,250 @@ public class CompetitionDrawService {
         c.setHasGroups(useGroups ? "Y" : "N");
         c.setStatus(Status.IN_PROGRESS);
         competitionRepository.saveAndFlush(c);
+
+        return getDraw(competitionId);
+    }
+
+    @Transactional
+    public DrawResponse updateDrawGroups(int competitionId, DrawGroupsUpdateRequest request) {
+        Competition c = competitionGuard.lock(competitionId);
+        if (request == null || request.groups() == null || request.groups().isEmpty()) {
+            throw new ApiException(ErrorCode.VALIDATION_ERROR, "groups는 비어 있을 수 없습니다.");
+        }
+
+        List<Group> existingGroups = groupRepository.findAll(
+            Queries.eq("competitionId", competitionId),
+            Sort.by(Sort.Direction.ASC, "groupId")
+        );
+        if (existingGroups.isEmpty()) {
+            throw new ApiException(ErrorCode.VALIDATION_ERROR, "수정할 조 편성이 존재하지 않습니다.");
+        }
+
+        List<Match> existingMatches = matchRepository.findAll(
+            Queries.eq("competitionId", competitionId),
+            Sort.by(Sort.Direction.ASC, "matchOrder", "matchId")
+        );
+
+        if (hasKnockoutInProgress(existingMatches)) {
+            throw new ApiException(ErrorCode.CONFLICT,
+                "본선 토너먼트 대진이 진행 중이어서 대진표를 수정할 수 없습니다.");
+        }
+
+        Map<Integer, Group> groupMap = existingGroups.stream()
+            .collect(Collectors.toMap(Group::getGroupId, g -> g, (a, b) -> a, LinkedHashMap::new));
+
+        Map<Integer, List<Long>> requestedByGroupId = new LinkedHashMap<>();
+        Set<Long> requestedEntryIds = new HashSet<>();
+        for (DrawGroupsUpdateRequest.GroupAssignment ga : request.groups()) {
+            if (ga == null || ga.groupId() == null) {
+                throw new ApiException(ErrorCode.VALIDATION_ERROR, "groupId는 필수입니다.");
+            }
+            if (!groupMap.containsKey(ga.groupId())) {
+                throw new ApiException(ErrorCode.VALIDATION_ERROR,
+                    "해당 종목에 속하지 않는 groupId입니다: " + ga.groupId());
+            }
+            if (requestedByGroupId.containsKey(ga.groupId())) {
+                throw new ApiException(ErrorCode.VALIDATION_ERROR,
+                    "중복된 groupId가 포함되어 있습니다: " + ga.groupId());
+            }
+            List<Long> entryIds = ga.entryIds();
+            if (entryIds == null || entryIds.size() < 2) {
+                throw new ApiException(ErrorCode.VALIDATION_ERROR,
+                    "각 조에는 최소 2개 이상의 엔트리가 포함되어야 합니다.");
+            }
+            for (Long entryId : entryIds) {
+                if (entryId == null) {
+                    throw new ApiException(ErrorCode.VALIDATION_ERROR, "entryId는 null일 수 없습니다.");
+                }
+                if (!requestedEntryIds.add(entryId)) {
+                    throw new ApiException(ErrorCode.VALIDATION_ERROR,
+                        "중복된 entryId가 포함되어 있습니다: " + entryId);
+                }
+            }
+            requestedByGroupId.put(ga.groupId(), entryIds);
+        }
+
+        if (!requestedByGroupId.keySet().equals(groupMap.keySet())) {
+            throw new ApiException(ErrorCode.VALIDATION_ERROR,
+                "요청된 조 목록이 종목의 전체 조 목록과 일치하지 않습니다.");
+        }
+
+        List<CompetitionEntry> allEntries = entryRepository.findByCompetitionIdOrderByEntryNoAscEntryIdAsc(competitionId);
+        Map<Long, CompetitionEntry> assignedEntryMap = allEntries.stream()
+            .filter(e -> e.getGroupId() != null && groupMap.containsKey(e.getGroupId()))
+            .collect(Collectors.toMap(CompetitionEntry::getEntryId, e -> e));
+
+        if (!requestedEntryIds.equals(assignedEntryMap.keySet())) {
+            throw new ApiException(ErrorCode.VALIDATION_ERROR,
+                "요청된 엔트리 집합이 현재 종목에 편성된 전체 엔트리와 일치하지 않습니다.");
+        }
+
+        List<Group> changedGroups = new ArrayList<>();
+        Set<Integer> changedGroupIds = new HashSet<>();
+        for (Group g : existingGroups) {
+            List<Long> oldOrder = entryRepository.findByGroupIdOrderByGroupOrderAscEntryNoAsc(g.getGroupId()).stream()
+                .map(CompetitionEntry::getEntryId)
+                .toList();
+            List<Long> newOrder = requestedByGroupId.get(g.getGroupId());
+            if (!oldOrder.equals(newOrder)) {
+                changedGroups.add(g);
+                changedGroupIds.add(g.getGroupId());
+            }
+        }
+
+        if (changedGroups.isEmpty()) {
+            return getDraw(competitionId);
+        }
+
+        LocalDate today = LocalDate.now(SEOUL);
+        for (Group g : changedGroups) {
+            g.setIsFinalized("N");
+            g.setFinalizedAt(null);
+            g.setTieBreakNote(null);
+            g.setUpDate(today);
+            groupRepository.save(g);
+
+            List<Long> newOrder = requestedByGroupId.get(g.getGroupId());
+            for (int idx = 0; idx < newOrder.size(); idx++) {
+                CompetitionEntry ce = assignedEntryMap.get(newOrder.get(idx));
+                ce.setGroupId(g.getGroupId());
+                ce.setGroupOrder(idx + 1);
+                ce.setGroupRank(null);
+            }
+        }
+        groupRepository.flush();
+        entryRepository.flush();
+
+        List<Match> groupMatchesToDelete = new ArrayList<>();
+        List<Match> preservedGroupMatches = new ArrayList<>();
+        List<Match> knockoutMatches = new ArrayList<>();
+        for (Match m : existingMatches) {
+            if ("GROUP".equals(resolveStage(m)) && m.getGroupId() != null) {
+                if (changedGroupIds.contains(m.getGroupId())) {
+                    groupMatchesToDelete.add(m);
+                } else {
+                    preservedGroupMatches.add(m);
+                }
+            } else {
+                knockoutMatches.add(m);
+            }
+        }
+
+        for (Match m : groupMatchesToDelete) {
+            m.setNextMatchId(null);
+            m.setNextMatchSlot(null);
+            m.setGroupId(null);
+            setScoreRepository.deleteAll(setScoreRepository.findAll(Queries.eq("matchId", m.getMatchId())));
+        }
+        setScoreRepository.flush();
+        matchRepository.flush();
+        matchRepository.deleteAll(groupMatchesToDelete);
+        matchRepository.flush();
+
+        int bestOf = c.getDrawBestOf() != null ? c.getDrawBestOf() : 5;
+        int tableCount = c.getDrawTableCount() != null ? c.getDrawTableCount() : 2;
+
+        List<RotationSlot> rotations = new ArrayList<>();
+        for (Match pm : preservedGroupMatches) {
+            int rot = pm.getRotation() != null && pm.getRotation() > 0 ? pm.getRotation() : 1;
+            while (rotations.size() < rot) {
+                rotations.add(new RotationSlot());
+            }
+            RotationSlot slot = rotations.get(rot - 1);
+            slot.count++;
+            if (pm.getCourtNumber() != null) {
+                slot.usedCourts.add(pm.getCourtNumber());
+            }
+            if (pm.getSideAEntryId() != null) slot.busyEntries.add(pm.getSideAEntryId());
+            if (pm.getSideBEntryId() != null) slot.busyEntries.add(pm.getSideBEntryId());
+        }
+
+        int lSeq = preservedGroupMatches.stream()
+            .mapToInt(m -> m.getMatchNumber() != null ? m.getMatchNumber() : 0)
+            .max()
+            .orElse(0) + 1;
+        int orderSeq = preservedGroupMatches.stream()
+            .mapToInt(m -> m.getMatchOrder() != null ? m.getMatchOrder() : 0)
+            .max()
+            .orElse(0) + 1;
+        int maxRotationUsed = rotations.size();
+
+        List<List<List<Pairing>>> changedGroupRounds = new ArrayList<>(changedGroups.size());
+        int maxRounds = 0;
+        for (Group g : changedGroups) {
+            List<CompetitionEntry> gEntries = requestedByGroupId.get(g.getGroupId()).stream()
+                .map(assignedEntryMap::get)
+                .toList();
+            List<List<Pairing>> rounds = bergerRounds(g, gEntries);
+            changedGroupRounds.add(rounds);
+            maxRounds = Math.max(maxRounds, rounds.size());
+        }
+
+        for (int r = 0; r < maxRounds; r++) {
+            for (int gIdx = 0; gIdx < changedGroups.size(); gIdx++) {
+                List<List<Pairing>> gRds = changedGroupRounds.get(gIdx);
+                if (r >= gRds.size()) continue;
+                for (Pairing p : gRds.get(r)) {
+                    int rotIdx = assignRotation(rotations, tableCount, p.sideA.getEntryId(), p.sideB.getEntryId());
+                    int rotationNo = rotIdx + 1;
+                    int courtNo = rotations.get(rotIdx).nextFreeCourt();
+                    maxRotationUsed = Math.max(maxRotationUsed, rotationNo);
+
+                    Match m = new Match();
+                    m.setCompetitionId(competitionId);
+                    m.setGroupId(p.group.getGroupId());
+                    m.setStage("GROUP");
+                    m.setMatchCode(String.format("L-%02d", lSeq));
+                    m.setRoundLabel(p.group.getGroupName() + " " + (r + 1) + "R");
+                    m.setMatchRound(r + 1);
+                    m.setMatchNumber(lSeq);
+                    m.setMatchOrder(orderSeq++);
+                    m.setRotation(rotationNo);
+                    m.setCourtNumber(courtNo);
+                    m.setBestOf(bestOf);
+                    m.setSideAEntryId(p.sideA.getEntryId());
+                    m.setSideBEntryId(p.sideB.getEntryId());
+                    m.setStatus(Status.SCHEDULED);
+                    m.setSideASets(0);
+                    m.setSideBSets(0);
+                    m.setTotalSets(0);
+                    m.setIsBye("N");
+                    matchRepository.save(m);
+                    lSeq++;
+                }
+            }
+        }
+        matchRepository.flush();
+
+        if (!knockoutMatches.isEmpty()) {
+            int minKnockoutRotation = knockoutMatches.stream()
+                .map(Match::getRotation)
+                .filter(Objects::nonNull)
+                .mapToInt(Integer::intValue)
+                .min()
+                .orElse(maxRotationUsed + 1);
+            int rotationShift = minKnockoutRotation <= maxRotationUsed
+                ? (maxRotationUsed + 1 - minKnockoutRotation)
+                : 0;
+            for (Match km : knockoutMatches) {
+                km.setSideAEntryId(null);
+                km.setSideBEntryId(null);
+                km.setIsBye("N");
+                km.setStatus(Status.SCHEDULED);
+                km.setWinnerSide(null);
+                km.setCompletedAt(null);
+                km.setEndedAt(null);
+                if (rotationShift > 0 && km.getRotation() != null) {
+                    km.setRotation(km.getRotation() + rotationShift);
+                }
+            }
+            matchRepository.flush();
+        }
+
+        if (c.getStatus() == Status.COMPLETED) {
+            c.setStatus(Status.IN_PROGRESS);
+            competitionRepository.saveAndFlush(c);
+        }
 
         return getDraw(competitionId);
     }
@@ -927,6 +1189,14 @@ public class CompetitionDrawService {
     private static class RotationSlot {
         int count = 0;
         final Set<Long> busyEntries = new HashSet<>();
+        final Set<Integer> usedCourts = new HashSet<>();
+
+        int nextFreeCourt() {
+            int c = 1;
+            while (usedCourts.contains(c)) c++;
+            usedCourts.add(c);
+            return c;
+        }
     }
 
     private int assignRotation(List<RotationSlot> rotations, int tableCount, long entryA, long entryB) {

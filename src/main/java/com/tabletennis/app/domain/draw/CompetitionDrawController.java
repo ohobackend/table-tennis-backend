@@ -2,6 +2,7 @@ package com.tabletennis.app.domain.draw;
 
 import com.tabletennis.app.common.response.ApiResponse;
 import com.tabletennis.app.domain.draw.dto.DrawGenerateRequest;
+import com.tabletennis.app.domain.draw.dto.DrawGroupsUpdateRequest;
 import com.tabletennis.app.domain.draw.dto.DrawResponse;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -31,6 +32,16 @@ public class CompetitionDrawController {
         @Valid @RequestBody(required = false) DrawGenerateRequest request
     ) {
         return ApiResponse.ok(service.generateDraw(competitionId, request));
+    }
+
+    @Operation(summary = "종목 조 편성 수정 및 변경된 조 예선 경기 재구성")
+    @PutMapping("/groups")
+    @PreAuthorize("hasRole('ADMIN')")
+    public ApiResponse<DrawResponse> updateGroups(
+        @PathVariable int competitionId,
+        @Valid @RequestBody DrawGroupsUpdateRequest request
+    ) {
+        return ApiResponse.ok(service.updateDrawGroups(competitionId, request));
     }
 
     @Operation(summary = "종목 조·경기·세트 전체 초기화")
