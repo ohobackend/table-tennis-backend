@@ -56,6 +56,34 @@ public class CompetitionDrawService {
         return !"Y".equals(m.getIsBye()) && (m.getStatus() == Status.COMPLETED || m.getStatus() == Status.WALKOVER);
     }
 
+    private String resolveStage(Match m) {
+        if (m.getStage() != null) return m.getStage();
+        return m.getGroupId() != null ? "GROUP" : "KNOCKOUT";
+    }
+
+    private boolean hasMatchScoreOrWinner(Match m) {
+        return m.getWinnerSide() != null
+            || (m.getSideASets() != null && m.getSideASets() > 0)
+            || (m.getSideBSets() != null && m.getSideBSets() > 0)
+            || (m.getTotalSets() != null && m.getTotalSets() > 0);
+    }
+
+    private boolean hasGroupMatchRecords(List<Match> matches) {
+        List<Match> groupMatches = matches.stream()
+            .filter(m -> !"Y".equals(m.getIsBye()) && "GROUP".equals(resolveStage(m)))
+            .toList();
+        if (groupMatches.isEmpty()) return false;
+        boolean statusOrScore = groupMatches.stream().anyMatch(m ->
+            m.getStatus() == Status.COMPLETED
+                || m.getStatus() == Status.IN_PROGRESS
+                || m.getStatus() == Status.WALKOVER
+                || hasMatchScoreOrWinner(m)
+        );
+        if (statusOrScore) return true;
+        List<Integer> matchIds = groupMatches.stream().map(Match::getMatchId).filter(Objects::nonNull).toList();
+        return !matchIds.isEmpty() && setScoreRepository.existsByMatchIdIn(matchIds);
+    }
+
     public DrawResponse getDraw(int competitionId) {
         Competition c = competitionRepository.findById(competitionId)
             .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND, "종목을 찾을 수 없습니다."));
@@ -428,6 +456,10 @@ public class CompetitionDrawService {
         Competition c = competitionGuard.lock(competitionId);
         List<Match> existingMatches = matchRepository.findAll(Queries.eq("competitionId", competitionId));
         List<Group> existingGroups = groupRepository.findAll(Queries.eq("competitionId", competitionId));
+        if (hasGroupMatchRecords(existingMatches)) {
+            throw new ApiException(ErrorCode.CONFLICT,
+                "예선 경기 기록이 존재하여 대진표를 초기화할 수 없습니다.");
+        }
         boolean hasCompleted = existingMatches.stream().anyMatch(this::isCompletedRealMatch);
         if (hasCompleted && !force) {
             throw new ApiException(ErrorCode.CONFLICT,
