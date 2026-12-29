@@ -25,6 +25,7 @@ public class GroupRankingService {
     private final EntityManager em;
     private final com.tabletennis.app.domain.audit.AuditLogService auditLogs;
     private final com.tabletennis.app.domain.standings.CompetitionStandingsService standingsService;
+    private final com.tabletennis.app.domain.entry.CompetitionEntryRepository entries;
     private final com.tabletennis.app.domain.user.UserRepository userRepository;
     public record Manual(@NotNull @Positive Integer userId,@NotNull @Positive Integer rank) {}
     public record Finalize(List<@NotNull @Valid Manual> manualOrder,@Size(max=500) String tieBreakNote) {}
@@ -50,7 +51,7 @@ public class GroupRankingService {
         boolean isTied
     ) {}
     private static class Stats {
-        int id,played,wins,losses,setsWon,setsLost,h2h,sets,points;
+        int id,played,wins,losses,draws,setsWon,setsLost,h2h,sets,points;
         Stats(int id) { this.id=id; }
     }
     private Group require(int id) { return groups.findById(id).orElseThrow(()->new ApiException(ErrorCode.NOT_FOUND)); }
@@ -62,25 +63,33 @@ public class GroupRankingService {
         if(membership.isEmpty()) {
             var gs = standingsService.computeGroupStanding(g);
             if(!gs.rows().isEmpty()) {
-                return gs.rows().stream().map(r -> new Row(
-                    r.entryId() != null ? r.entryId().intValue() : 0,
-                    List.of(),
-                    r.entryId(),
-                    r.displayName(),
-                    r.rank(),
-                    r.played(),
-                    r.wins(),
-                    r.losses(),
-                    r.setsWon(),
-                    r.setsLost(),
-                    r.setRatio(),
-                    r.setRatioDisplay(),
-                    r.status(),
-                    0,
-                    r.setsWon() - r.setsLost(),
-                    0,
-                    gs.tieUnresolved()
-                )).toList();
+                var gsRows = gs.rows();
+                List<Row> mapped = new ArrayList<>(gsRows.size());
+                for (int i = 0; i < gsRows.size(); i++) {
+                    var r = gsRows.get(i);
+                    boolean rowTied = (i > 0 && gsRows.get(i - 1).rank() == r.rank())
+                        || (i + 1 < gsRows.size() && gsRows.get(i + 1).rank() == r.rank());
+                    mapped.add(new Row(
+                        r.entryId() != null ? r.entryId().intValue() : 0,
+                        List.of(),
+                        r.entryId(),
+                        r.displayName(),
+                        r.rank(),
+                        r.played(),
+                        r.wins(),
+                        r.losses(),
+                        r.setsWon(),
+                        r.setsLost(),
+                        r.setRatio(),
+                        r.setRatioDisplay(),
+                        r.status(),
+                        0,
+                        r.setsWon() - r.setsLost(),
+                        0,
+                        rowTied
+                    ));
+                }
+                return mapped;
             }
         }
         Map<Integer,Stats> table=new TreeMap<>();
@@ -135,7 +144,8 @@ public class GroupRankingService {
                 boolean a=p.getSide()==Side.SIDE_A;
                 s.played++;
                 if(m.getWinnerSide()!=null && m.getWinnerSide().name().equals(p.getSide().name())) s.wins++;
-                else if(m.getWinnerSide()!=WinnerSide.DRAW) s.losses++;
+                else if(m.getWinnerSide()==WinnerSide.DRAW) s.draws++;
+                else s.losses++;
                 s.setsWon += a ? aSets : bSets;
                 s.setsLost += a ? bSets : aSets;
                 s.sets+=a?setDiff:-setDiff; s.points+=a?pointDiff:-pointDiff;
@@ -152,6 +162,24 @@ public class GroupRankingService {
             .thenComparing(Comparator.comparingInt((Stats s)->s.sets).reversed())
             .thenComparing(Comparator.comparingInt((Stats s)->s.points).reversed());
         var sorted=table.values().stream().sorted(order.thenComparingInt(s->s.id)).toList();
+        List<com.tabletennis.app.domain.standings.HeadToHeadTieBreakHelper.DirectMatch> directMatches = new ArrayList<>();
+        for (var m : games) {
+            var lineup = lineups.getOrDefault(m.getMatchId(), List.of());
+            Integer sideAUnit = lineup.stream().filter(p -> p.getSide() == Side.SIDE_A).map(p -> unit.get(p.getUserId())).findFirst().orElse(null);
+            Integer sideBUnit = lineup.stream().filter(p -> p.getSide() == Side.SIDE_B).map(p -> unit.get(p.getUserId())).findFirst().orElse(null);
+            if (sideAUnit != null && sideBUnit != null) {
+                directMatches.add(new com.tabletennis.app.domain.standings.HeadToHeadTieBreakHelper.DirectMatch(sideAUnit, sideBUnit, m.getWinnerSide()));
+            }
+        }
+        var resolved = com.tabletennis.app.domain.standings.HeadToHeadTieBreakHelper.resolve(
+            sorted,
+            1,
+            s -> (long) s.id,
+            s -> new com.tabletennis.app.domain.standings.HeadToHeadTieBreakHelper.OverallRecord(s.wins, s.losses, s.draws, s.setsWon, s.setsLost),
+            directMatches,
+            order,
+            Comparator.comparingInt(s -> s.id)
+        );
         Map<Integer,Integer> saved=new HashMap<>();
         membership.forEach(p->{ if(p.getGroupRank()!=null) saved.put(p.getId().getUserId(),p.getGroupRank()); });
         Set<Integer> allUids = new HashSet<>();
@@ -161,11 +189,11 @@ public class GroupRankingService {
             userNames.put(u.getUserId(), (u.getRealName() != null && !u.getRealName().isBlank()) ? u.getRealName() : u.getUserName());
         }
         boolean isFin = "Y".equals(g.getIsFinalized());
-        List<Row> result=new ArrayList<>(); int rank=1;
-        for(int i=0;i<sorted.size();i++) {
-            Stats s=sorted.get(i);
-            if(i==0 || order.compare(sorted.get(i-1),s)!=0) rank=i+1;
-            boolean tied=(i>0 && order.compare(sorted.get(i-1),s)==0) || (i+1<sorted.size() && order.compare(sorted.get(i+1),s)==0);
+        List<Row> result=new ArrayList<>();
+        for(var item : resolved) {
+            Stats s=item.item();
+            int rank=item.rank();
+            boolean tied=item.tied();
             String dispName = units.get(s.id).stream().map(uid -> userNames.getOrDefault(uid, "User#" + uid))
                 .collect(java.util.stream.Collectors.joining(" / "));
             Double setRatio;
@@ -207,7 +235,22 @@ public class GroupRankingService {
     @Transactional public List<Row> recalculate(int id) {
         guard.group(id); var rows=ranking(id); save(id,rows.stream().collect(java.util.stream.Collectors.toMap(Row::userId,Row::rank))); return rows;
     }
-    private void save(int id,Map<Integer,Integer> ranks) { Map<Integer,Integer> all=new HashMap<>(); for(var row:ranking(id)) for(int user:row.userIds()) all.put(user,ranks.get(row.userId())); for(var p:members(id)) { p.setGroupRank(all.get(p.getId().getUserId())); p.setUpDate(LocalDate.now(ZoneId.of("Asia/Seoul"))); } }
+    private void save(int id,Map<Integer,Integer> ranks) {
+        var membership = members(id);
+        if (membership.isEmpty()) {
+            var groupEntries = entries.findByGroupIdOrderByGroupOrderAscEntryNoAsc(id);
+            OffsetDateTime now = OffsetDateTime.now(ZoneId.of("Asia/Seoul"));
+            for (var e : groupEntries) {
+                Integer r = ranks.get(e.getEntryId().intValue());
+                if (r != null) {
+                    e.setGroupRank(r);
+                    e.setUpdatedAt(now);
+                }
+            }
+            return;
+        }
+        Map<Integer,Integer> all=new HashMap<>(); for(var row:ranking(id)) for(int user:row.userIds()) all.put(user,ranks.get(row.userId())); for(var p:membership) { p.setGroupRank(all.get(p.getId().getUserId())); p.setUpDate(LocalDate.now(ZoneId.of("Asia/Seoul"))); }
+    }
     @Transactional public List<Row> finalizeGroup(int id,Finalize request) {
         Group g=guard.group(id); var games=matches.findAll(Queries.eq("groupId",id));
         if(games.isEmpty() || games.stream().anyMatch(m->!finished(m))) throw new ApiException(ErrorCode.CONFLICT,"All group matches must be completed or walkovers.");
