@@ -57,6 +57,8 @@ public class Competition {
     private Boolean drawPlayAllSets = false;
     @Column(name = "awards_confirmed", nullable = false)
     private Boolean awardsConfirmed = false;
+    @Column(name = "awards_manually_managed", nullable = false)
+    private Boolean awardsManuallyManaged = false;
     @com.fasterxml.jackson.annotation.JsonIgnore
     @ManyToOne(fetch=FetchType.LAZY)
     @JoinColumns({@JoinColumn(name="tournament_year", referencedColumnName="tournament_year", insertable=false, updatable=false), @JoinColumn(name="tournament_id", referencedColumnName="tournament_id", insertable=false, updatable=false)})
