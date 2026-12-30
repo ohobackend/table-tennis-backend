@@ -132,7 +132,8 @@ public class TournamentBackupService {
                 c.getDrawTableCount(),
                 c.getDrawSpreadSameClub(),
                 Boolean.TRUE.equals(c.getDrawPlayAllSets()),
-                Boolean.TRUE.equals(c.getAwardsConfirmed())
+                Boolean.TRUE.equals(c.getAwardsConfirmed()),
+                Boolean.TRUE.equals(c.getAwardsManuallyManaged())
             ));
 
             List<Group> cGroups = groupRepository.findAll(Queries.eq("competitionId", cid), Sort.by(Sort.Direction.ASC, "groupId"));
@@ -347,6 +348,10 @@ public class TournamentBackupService {
         }
 
         // 4. Restore competitions
+        Set<Integer> compsWithAwards = nullSafe(payload.awards()).stream()
+            .map(AwardSnapshot::competitionId)
+            .filter(Objects::nonNull)
+            .collect(Collectors.toSet());
         Map<Integer, Integer> compIdMap = new HashMap<>();
         for (CompetitionSnapshot cs : nullSafe(payload.competitions())) {
             Competition c = new Competition();
@@ -370,6 +375,10 @@ public class TournamentBackupService {
             c.setDrawSpreadSameClub(cs.drawSpreadSameClub());
             c.setDrawPlayAllSets(Boolean.TRUE.equals(cs.drawPlayAllSets()));
             c.setAwardsConfirmed(cs.awardsConfirmed());
+            boolean manuallyManaged = cs.awardsManuallyManaged() != null
+                ? cs.awardsManuallyManaged()
+                : (cs.awardsConfirmed() || (cs.competitionId() != null && compsWithAwards.contains(cs.competitionId())));
+            c.setAwardsManuallyManaged(manuallyManaged);
             competitionRepository.saveAndFlush(c);
             if (cs.competitionId() != null) {
                 compIdMap.put(cs.competitionId(), c.getCompetitionId());

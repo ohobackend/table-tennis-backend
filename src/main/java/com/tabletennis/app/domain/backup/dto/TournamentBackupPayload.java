@@ -97,7 +97,8 @@ public record TournamentBackupPayload(
         Integer drawTableCount,
         Boolean drawSpreadSameClub,
         Boolean drawPlayAllSets,
-        boolean awardsConfirmed
+        boolean awardsConfirmed,
+        Boolean awardsManuallyManaged
     ) {}
 
     @JsonInclude(JsonInclude.Include.ALWAYS)
