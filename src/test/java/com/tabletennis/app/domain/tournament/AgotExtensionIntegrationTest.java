@@ -385,11 +385,15 @@ class AgotExtensionIntegrationTest extends ApiIntegrationTest {
 
         var t01Done = mvc.perform(body(put("/api/v1/matches/" + t01Id + "/result").with(admin()), Map.of("sideASets", 3, "sideBSets", 1)))
             .andExpect(status().isOk()).andReturn();
-        long finalistA = json.readTree(t01Done.getResponse().getContentAsString()).path("data").path("sideAEntryId").asLong();
+        JsonNode t01Data = json.readTree(t01Done.getResponse().getContentAsString()).path("data");
+        long finalistA = t01Data.path("sideAEntryId").asLong();
+        long sf1Loser = t01Data.path("sideBEntryId").asLong();
 
         var t02Done = mvc.perform(body(put("/api/v1/matches/" + t02Id + "/result").with(admin()), Map.of("sideASets", 2, "sideBSets", 3)))
             .andExpect(status().isOk()).andReturn();
-        long finalistB = json.readTree(t02Done.getResponse().getContentAsString()).path("data").path("sideBEntryId").asLong();
+        JsonNode t02Data = json.readTree(t02Done.getResponse().getContentAsString()).path("data");
+        long finalistB = t02Data.path("sideBEntryId").asLong();
+        long sf2Loser = t02Data.path("sideAEntryId").asLong();
 
         // Final T-03 now has finalistA vs finalistB automatically populated!
         mvc.perform(get("/api/v1/matches/" + t03Id))
@@ -401,7 +405,43 @@ class AgotExtensionIntegrationTest extends ApiIntegrationTest {
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.data.status").value("COMPLETED"));
 
-        // 7. Save & confirm awards (1st, 2nd, joint 3rd x2)
+        // 7a. Auto-derived awards from completed knockout semifinals & final (confirmed=false)
+        mvc.perform(get("/api/v1/competitions/" + cid + "/awards"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.confirmed").value(false))
+            .andExpect(jsonPath("$.data.awards.length()").value(4))
+            .andExpect(jsonPath("$.data.awards[0].place").value(1))
+            .andExpect(jsonPath("$.data.awards[0].entryId").value(finalistA))
+            .andExpect(jsonPath("$.data.awards[1].place").value(2))
+            .andExpect(jsonPath("$.data.awards[1].entryId").value(finalistB))
+            .andExpect(jsonPath("$.data.awards[2].place").value(3))
+            .andExpect(jsonPath("$.data.awards[2].placeLabel").value("공동 3위"))
+            .andExpect(jsonPath("$.data.awards[2].entryId").value(sf1Loser))
+            .andExpect(jsonPath("$.data.awards[3].place").value(3))
+            .andExpect(jsonPath("$.data.awards[3].placeLabel").value("공동 3위"))
+            .andExpect(jsonPath("$.data.awards[3].entryId").value(sf2Loser));
+
+        // 7b. Absent entry (e5) rejected in PUT /awards -> 400
+        long e5Id = e5.path("entryId").asLong();
+        mvc.perform(body(put("/api/v1/competitions/" + cid + "/awards").with(admin()), Map.of(
+            "awards", List.of(Map.of("place", 1, "entryId", e5Id)),
+            "confirmed", true
+        ))).andExpect(status().isBadRequest());
+
+        // 7c. Explicit empty + unconfirmed save clears awards and prevents auto-re-derivation on GET
+        mvc.perform(body(put("/api/v1/competitions/" + cid + "/awards").with(admin()), Map.of(
+            "awards", List.of(),
+            "confirmed", false
+        ))).andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.confirmed").value(false))
+            .andExpect(jsonPath("$.data.awards.length()").value(0));
+
+        mvc.perform(get("/api/v1/competitions/" + cid + "/awards"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.confirmed").value(false))
+            .andExpect(jsonPath("$.data.awards.length()").value(0));
+
+        // 7d. Save & confirm awards (1st, 2nd, joint 3rd x2)
         long e1Id = e1.path("entryId").asLong();
         long e2Id = e2.path("entryId").asLong();
         long e3Id = e3.path("entryId").asLong();
